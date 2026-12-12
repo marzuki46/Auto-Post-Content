@@ -724,6 +724,13 @@ PANDUAN PENGEMBANGAN KONTEN:
             return $parsed;
         }
 
+        // Tolak lebih awal jika respons AI terpotong / bukan objek artikel.
+        $validated_md = self::extract_valid_article_markdown($parsed);
+        if (is_wp_error($validated_md)) {
+            return $validated_md;
+        }
+        $parsed['content_md'] = $validated_md;
+
         // Normalisasi kata 'Panduan' menjadi 'Cara' untuk konten Bahasa Indonesia
         if ($lang_name === 'Bahasa Indonesia' && is_array($parsed)) {
             if (!empty($parsed['title'])) {
@@ -1138,6 +1145,30 @@ Format Output WAJIB JSON murni:
     }
 
     /**
+     * Validasi payload artikel dari AI agar tidak pernah mempublish halaman kosong
+     * (mis. saat respons model terpotong dan extract_json menangkap array acak).
+     *
+     * @return string|WP_Error Markdown yang valid, atau WP_Error bila tidak layak publish.
+     */
+    private static function extract_valid_article_markdown($data) {
+        if (!is_array($data)) {
+            return new WP_Error('ai_invalid_payload', 'Respons AI tidak valid (bukan objek artikel). Silakan generate ulang.');
+        }
+
+        $content = $data['content_md'] ?? '';
+        if (!is_string($content) || trim($content) === '') {
+            return new WP_Error('ai_empty_content', 'AI tidak mengembalikan isi artikel. Publikasi dibatalkan agar tidak ada halaman kosong.');
+        }
+
+        $words = str_word_count(strip_tags($content));
+        if ($words < 50) {
+            return new WP_Error('ai_truncated_content', 'Isi artikel hanya ' . $words . ' kata (kemungkinan respons AI terpotong). Publikasi dibatalkan.');
+        }
+
+        return $content;
+    }
+
+    /**
      * Simpan Artikel ke wp_posts dan catat relasi tabel terpisah
      */
     public static function save_article($data, $language, $translation_of = 0, $topic_id = 0, $post_status = '', $category_id = 1, $funnel_stage = 'tofu') {
@@ -1161,7 +1192,10 @@ Format Output WAJIB JSON murni:
         }
         $slug = sanitize_title($data['slug'] ?? $title);
 
-        $raw_md = $data['content_md'] ?? '';
+        $raw_md = self::extract_valid_article_markdown($data);
+        if (is_wp_error($raw_md)) {
+            return $raw_md;
+        }
         // Enforce internal link silo dan home brand link sebelum render ke HTML
         $linking = self::get_internal_link_context($cat_id, $funnel_stage);
         $raw_md = self::enforce_internal_links($raw_md, $linking, $funnel_stage);

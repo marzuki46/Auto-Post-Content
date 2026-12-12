@@ -139,11 +139,38 @@ class APCAI_Scheduler {
         $today_date = date_i18n('Y-m-d', $now);
         $last_generated_date = get_option('apcai_slots_generated_date', '');
         $slots = get_option('apcai_scheduled_slots_today', []);
+        if (!is_array($slots)) {
+            $slots = [];
+        }
 
-        // Jika hari berganti ATAU slot hari ini kosong tapi setting aktif -> jadwalkan ulang untuk hari ini
-        if ($last_generated_date !== $today_date || empty($slots) || !is_array($slots)) {
+        // Jadwalkan ulang HANYA saat hari berganti.
+        // Slot kosong berarti kuota hari ini sudah terpakai; dulu kondisi ini memicu
+        // sync_schedule() terus-menerus sehingga terbit 1 artikel setiap 10-15 menit.
+        if ($last_generated_date !== $today_date) {
             self::sync_schedule();
             $slots = get_option('apcai_scheduled_slots_today', []);
+            if (!is_array($slots)) {
+                $slots = [];
+            }
+        }
+
+        if (empty($slots)) {
+            return;
+        }
+
+        // Backstop kuota harian: jangan pernah melebihi posts_per_day meskipun data slot
+        // tidak sinkron (mis. option terhapus, timezone berubah, atau plugin lain mengubah option).
+        global $wpdb;
+        $table_logs    = APCAI_DB::table_logs();
+        $posts_per_day = max(1, min(24, (int) ($settings['posts_per_day'] ?? 2)));
+        $next_date     = date_i18n('Y-m-d', strtotime($today_date . ' +1 day'));
+        $done_today    = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM $table_logs WHERE action_type = 'scheduled_post' AND status = 'success' AND created_at >= %s AND created_at < %s",
+            $today_date . ' 00:00:00',
+            $next_date . ' 00:00:00'
+        ));
+        if ($done_today >= $posts_per_day) {
+            return;
         }
 
         $due_slots = [];
@@ -173,6 +200,20 @@ class APCAI_Scheduler {
         if (function_exists('wp_raise_memory_limit')) {
             wp_raise_memory_limit('admin');
         }
+
+        // Kunci proses: WP-Cron tidak punya locking, jadi dua tick yang berdekatan bisa
+        // menulis artikel ganda untuk satu slot. Lock dilepas otomatis di akhir request.
+        $lock_key = 'apcai_post_job_lock';
+        if (!add_option($lock_key, time(), '', 'no')) {
+            $locked_at = (int) get_option($lock_key, 0);
+            if ($locked_at > 0 && (time() - $locked_at) < 20 * MINUTE_IN_SECONDS) {
+                return; // masih ada proses lain yang mengerjakan job ini
+            }
+            update_option($lock_key, time(), false); // lock basi, ambil alih
+        }
+        add_action('shutdown', static function () use ($lock_key) {
+            delete_option($lock_key);
+        });
 
         global $wpdb;
         $settings = get_option('apcai_settings', []);

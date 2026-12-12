@@ -3,6 +3,13 @@ defined('ABSPATH') || exit;
 
 class APCAI_Tag_Manager {
 
+    /**
+     * Guard re-entrancy: wp_update_term() internal memicu ulang hook edited_post_tag.
+     * Tanpa guard ini, save_tag_edit_fields() -> wp_update_term() -> save_tag_edit_fields()
+     * berulang tanpa henti sampai memori habis.
+     */
+    private static $internal_term_update = false;
+
     public static function init() {
         // Frontend Hooks: Tampilkan konten copywriting tag di bawah daftar post
         add_action('loop_end', [__CLASS__, 'render_tag_content_below_posts']);
@@ -131,11 +138,22 @@ class APCAI_Tag_Manager {
      * Update deskripsi term native WordPress dengan bypass filter wp_filter_kses agar tag HTML (h2, p, table, ul, strong) tidak disunat
      */
     public static function update_term_description_safely(int $term_id, string $content): void {
-        remove_filter('pre_term_description', 'wp_filter_kses');
-        wp_update_term($term_id, 'post_tag', [
-            'description' => $content,
-        ]);
-        add_filter('pre_term_description', 'wp_filter_kses');
+        $kses_hooked = has_filter('pre_term_description', 'wp_filter_kses');
+        if ($kses_hooked) {
+            remove_filter('pre_term_description', 'wp_filter_kses');
+        }
+
+        self::$internal_term_update = true;
+        try {
+            wp_update_term($term_id, 'post_tag', [
+                'description' => $content,
+            ]);
+        } finally {
+            self::$internal_term_update = false;
+            if ($kses_hooked) {
+                add_filter('pre_term_description', 'wp_filter_kses');
+            }
+        }
     }
 
     /**
@@ -329,8 +347,23 @@ class APCAI_Tag_Manager {
      * Simpan Meta Tag saat tombol Update Tag di klik
      */
     public static function save_tag_edit_fields($term_id) {
-        $storage_target = sanitize_text_field($_POST['apcai_tag_storage_target'] ?? 'both');
-        update_term_meta($term_id, '_apcai_tag_storage_target', $storage_target);
+        // Abaikan update yang berasal dari wp_update_term() internal plugin (cegah rekursi).
+        if (self::$internal_term_update) {
+            return;
+        }
+
+        // Hanya ubah target penyimpanan bila form memang mengirimkannya.
+        // Hook ini juga terpicu oleh wp_update_term() dari alur AJAX/cron yang tidak
+        // mengirim field tersebut; dulu nilai default 'both' menimpa pilihan user.
+        if (isset($_POST['apcai_tag_storage_target'])) {
+            $storage_target = sanitize_text_field(wp_unslash($_POST['apcai_tag_storage_target']));
+            update_term_meta($term_id, '_apcai_tag_storage_target', $storage_target);
+        } else {
+            $storage_target = (string) get_term_meta($term_id, '_apcai_tag_storage_target', true);
+            if ($storage_target === '') {
+                $storage_target = 'both';
+            }
+        }
 
         if (isset($_POST['_apcai_tag_copywriting'])) {
             $content = self::enforce_single_h1(wp_unslash($_POST['_apcai_tag_copywriting']));
