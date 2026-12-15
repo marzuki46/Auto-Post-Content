@@ -136,7 +136,7 @@ Balas HANYA dengan JSON array valid tanpa teks pengantar:
         // Fallback jika model planner kosong atau belum terset
         $model = !empty($settings['model_planner']) ? $settings['model_planner'] : (!empty($settings['model_writer']) ? $settings['model_writer'] : 'openai/gpt-4o-mini');
         
-        $raw_response = APCAI_AI_Client::chat($system_prompt, $user_prompt, $model, 0.7);
+        $raw_response = APCAI_AI_Client::chat($system_prompt, $user_prompt, $model, 0.7, 'planner');
 
         if (is_wp_error($raw_response)) {
             return $raw_response;
@@ -1322,7 +1322,10 @@ Format Output WAJIB JSON murni:
         }
 
         // Filter Tag: Wajib Broad (1-3 kata) & Cek Tidak Boleh Kembar dengan Keyword Post (Anti-Kanibalisasi)
-        if (!empty($formatted_keywords)) {
+        // Saklar on/off penambahan tag otomatis (default: NONAKTIF untuk mencegah ledakan tag/spam).
+        // Generate konten copywriting untuk tag yang sudah ada tetap berjalan lewat Tag Copywriting Hub.
+        $auto_add_tags_enabled = (($settings['enable_auto_tags'] ?? '0') === '1');
+        if ($auto_add_tags_enabled && !empty($formatted_keywords)) {
             $safe_broad_tags = [];
             foreach ($formatted_keywords as $t_candidate) {
                 $t_clean = trim($t_candidate);

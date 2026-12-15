@@ -307,8 +307,14 @@ class APCAI_Admin {
             }
         }
 
+        // Validasi nilai provider AI yang diizinkan (gemini | ninerouter | hybrid)
+        if (isset($input['ai_provider'])) {
+            $provider_val = sanitize_text_field(wp_unslash($input['ai_provider']));
+            $current['ai_provider'] = in_array($provider_val, ['gemini', 'ninerouter', 'hybrid'], true) ? $provider_val : 'ninerouter';
+        }
+
         // HANYA update boolean keys jika kuncinya dikirim oleh form yang bersangkutan
-        $boolean_keys = ['schedule_enabled', 'auto_research_topics', 'auto_thumbnail', 'enable_internal_links', 'enable_instant_indexing', 'enable_cognitive_engine'];
+        $boolean_keys = ['schedule_enabled', 'auto_research_topics', 'auto_thumbnail', 'enable_internal_links', 'enable_instant_indexing', 'enable_cognitive_engine', 'enable_auto_tags'];
         foreach ($boolean_keys as $b_key) {
             if (array_key_exists($b_key, $input)) {
                 $current[$b_key] = (!empty($input[$b_key]) && $input[$b_key] !== '0') ? '1' : '0';
@@ -978,7 +984,10 @@ class APCAI_Admin {
         APCAI_SEO_Helper::set_post_focus_keyword($id, $target_kw);
 
         // Pastikan post memiliki tag Title-Cased jika belum ada
-        if (empty($tags) || is_wp_error($tags)) {
+        // (hanya jika saklar penambahan tag otomatis ON; default NONAKTIF agar tidak spam tag)
+        $apcai_tag_settings    = get_option('apcai_settings', []);
+        $auto_add_tags_enabled = (($apcai_tag_settings['enable_auto_tags'] ?? '0') === '1');
+        if ($auto_add_tags_enabled && (empty($tags) || is_wp_error($tags))) {
             $formatted_tag = mb_convert_case($target_kw, MB_CASE_TITLE, 'UTF-8');
             wp_set_post_tags($id, [$formatted_tag], true);
         }

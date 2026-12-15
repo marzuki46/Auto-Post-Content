@@ -3,60 +3,112 @@ defined('ABSPATH') || exit;
 
 class APCAI_AI_Client {
 
-    public static function chat($system_prompt, $user_prompt, $model = '', $temperature = 0.7) {
-        $settings    = get_option('apcai_settings', []);
-        $ai_provider = $settings['ai_provider'] ?? 'ninerouter';
+    const HYBRID_FAILOVER_TTL = 900; // Detik (15 menit) cooldown provider yang gagal sebelum dicoba lebih dulu lagi
 
-        if ($ai_provider === 'gemini') {
-            $api_key  = trim($settings['gemini_api_key'] ?? '');
+    /**
+     * Resolve konfigurasi satu provider (endpoint, API key, model) berdasarkan role.
+     * Role: 'writer' | 'planner'.
+     */
+    private static function resolve_provider_config($provider, $settings, $role = 'writer', $model = '') {
+        $role      = ($role === 'planner') ? 'planner' : 'writer';
+        $is_hybrid = (($settings['ai_provider'] ?? 'ninerouter') === 'hybrid');
+
+        if ($provider === 'gemini') {
+            $api_key = trim($settings['gemini_api_key'] ?? '');
             if (empty($api_key)) {
                 return new WP_Error('missing_gemini_key', __('Google Gemini API Key belum diisi.', 'auto-post-content'));
             }
 
-            $endpoint = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
-            if (empty($model)) {
-                $model = $settings['model_writer'] ?? 'gemini-2.0-flash';
+            $default_gemini = ($role === 'planner') ? 'gemini-2.5-flash' : 'gemini-2.0-flash';
+
+            if ($is_hybrid) {
+                // Mode kombinasi: model Gemini diambil dari field khusus Gemini Direct
+                $gemini_model = trim((string) ($settings['gemini_model_' . $role] ?? ''));
+                if ($gemini_model === '') {
+                    $gemini_model = $default_gemini;
+                }
+            } elseif (!empty($model)) {
+                $gemini_model = $model;
+            } else {
+                $gemini_model = trim((string) ($settings['gemini_model_' . $role] ?? ''));
+                if ($gemini_model === '') {
+                    $gemini_model = $default_gemini;
+                }
             }
+
             // Bersihkan prefix jika ada (contoh: google/gemini-2.5-pro -> gemini-2.5-pro)
-            $model = preg_replace('/^google\//i', '', trim($model));
-            $provider_name = 'Google Gemini Direct';
-        } else {
-            $base_url = rtrim($settings['ninerouter_url'] ?? '', '/');
-            $api_key  = trim($settings['ninerouter_key'] ?? '');
-            
-            if (empty($base_url)) {
-                return new WP_Error('missing_url', __('URL Endpoint 9Router belum dikonfigurasi.', 'auto-post-content'));
-            }
+            $gemini_model = preg_replace('/^google\//i', '', trim($gemini_model));
 
-            if (empty($model)) {
-                $model = $settings['model_writer'] ?? 'openai/gpt-4o';
-            }
-
-            $endpoint = $base_url . '/v1/chat/completions';
-            $provider_name = '9Router';
+            return [
+                'id'       => 'gemini',
+                'label'    => 'Google Gemini Direct',
+                'endpoint' => 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+                'api_key'  => $api_key,
+                'model'    => $gemini_model,
+            ];
         }
 
-        $messages = [];
-        if (!empty($system_prompt)) {
-            $messages[] = ['role' => 'system', 'content' => $system_prompt];
-        }
-        $messages[] = ['role' => 'user', 'content' => $user_prompt];
+        $base_url = rtrim($settings['ninerouter_url'] ?? '', '/');
+        $api_key  = trim($settings['ninerouter_key'] ?? '');
 
+        if (empty($base_url)) {
+            return new WP_Error('missing_url', __('URL Endpoint 9Router belum dikonfigurasi.', 'auto-post-content'));
+        }
+
+        $router_model = trim((string) $model);
+        if ($router_model === '') {
+            $router_model = trim((string) ($settings['model_' . $role] ?? ''));
+        }
+        if ($router_model === '') {
+            $router_model = ($role === 'planner') ? 'openai/gpt-4o-mini' : 'openai/gpt-4o';
+        }
+
+        return [
+            'id'       => 'ninerouter',
+            'label'    => '9Router',
+            'endpoint' => $base_url . '/v1/chat/completions',
+            'api_key'  => $api_key,
+            'model'    => $router_model,
+        ];
+    }
+
+    /**
+     * Urutan provider mode kombinasi: provider yang sehat didahulukan,
+     * provider yang baru gagal (token habis/limit/error) dipindah ke belakang.
+     */
+    private static function get_hybrid_order() {
+        $order = ['ninerouter', 'gemini'];
+        $down  = [];
+        foreach ($order as $pid) {
+            $down[$pid] = (bool) get_transient('apcai_ai_down_' . $pid);
+        }
+        usort($order, static function ($a, $b) use ($down) {
+            return (int) $down[$a] <=> (int) $down[$b];
+        });
+        return $order;
+    }
+
+    /**
+     * Kirim request chat ke satu provider.
+     */
+    private static function provider_request($config, $messages, $temperature) {
         $body = [
-            'model'       => $model,
+            'model'       => $config['model'],
             'messages'    => $messages,
-            'temperature' => (float)$temperature,
+            'temperature' => (float) $temperature,
             'stream'      => false,
         ];
 
         $headers = [
             'Content-Type' => 'application/json',
         ];
-        if (!empty($api_key)) {
-            $headers['Authorization'] = 'Bearer ' . $api_key;
+        if (!empty($config['api_key'])) {
+            $headers['Authorization'] = 'Bearer ' . $config['api_key'];
         }
 
-        $response = wp_remote_post($endpoint, [
+        $provider_name = $config['label'];
+
+        $response = wp_remote_post($config['endpoint'], [
             'headers'     => $headers,
             'body'        => wp_json_encode($body),
             'timeout'     => 180,
@@ -64,7 +116,7 @@ class APCAI_AI_Client {
         ]);
 
         if (is_wp_error($response)) {
-            return $response;
+            return new WP_Error('http_request_failed', $provider_name . ': ' . $response->get_error_message());
         }
 
         $code = wp_remote_retrieve_response_code($response);
@@ -109,12 +161,12 @@ class APCAI_AI_Client {
 
         $json = json_decode($raw_body, true);
         if (!$json) {
-            return new WP_Error('invalid_json', 'Format response 9Router tidak valid (bukan JSON): ' . substr($raw_body, 0, 200));
+            return new WP_Error('invalid_json', "Format response {$provider_name} tidak valid (bukan JSON): " . substr($raw_body, 0, 200));
         }
 
         if (isset($json['error'])) {
             $err_msg = is_array($json['error']) ? ($json['error']['message'] ?? wp_json_encode($json['error'])) : $json['error'];
-            return new WP_Error('api_error', "9Router Error: $err_msg");
+            return new WP_Error('api_error', "{$provider_name} Error: $err_msg");
         }
 
         if (!isset($json['choices'][0]['message']['content'])) {
@@ -122,6 +174,54 @@ class APCAI_AI_Client {
         }
 
         return $json['choices'][0]['message']['content'];
+    }
+
+    /**
+     * Kirim chat ke provider AI.
+     * Mode 'hybrid': coba 9Router & Gemini bergantian otomatis (failover dua arah) saat token habis/error.
+     * Parameter $role ('writer'|'planner') dipakai untuk memilih model per provider di mode hybrid.
+     */
+    public static function chat($system_prompt, $user_prompt, $model = '', $temperature = 0.7, $role = 'writer') {
+        $settings    = get_option('apcai_settings', []);
+        $ai_provider = $settings['ai_provider'] ?? 'ninerouter';
+
+        $messages = [];
+        if (!empty($system_prompt)) {
+            $messages[] = ['role' => 'system', 'content' => $system_prompt];
+        }
+        $messages[] = ['role' => 'user', 'content' => $user_prompt];
+
+        if ($ai_provider === 'hybrid') {
+            $errors = [];
+            foreach (self::get_hybrid_order() as $pid) {
+                $config = self::resolve_provider_config($pid, $settings, $role, $model);
+                if (is_wp_error($config)) {
+                    $errors[] = $config->get_error_message();
+                    continue;
+                }
+
+                $result = self::provider_request($config, $messages, $temperature);
+                if (!is_wp_error($result)) {
+                    delete_transient('apcai_ai_down_' . $pid);
+                    return $result;
+                }
+
+                // Tandai provider ini sedang gagal (token habis/limit/error) agar panggilan berikutnya
+                // langsung memakai provider satunya lebih dulu. Setelah TTL habis, provider ini dicoba lagi.
+                set_transient('apcai_ai_down_' . $pid, $result->get_error_message(), self::HYBRID_FAILOVER_TTL);
+                $errors[] = $config['label'] . ': ' . $result->get_error_message();
+            }
+
+            return new WP_Error('all_ai_providers_failed', 'Semua provider AI gagal. ' . implode(' | ', $errors));
+        }
+
+        $pid    = ($ai_provider === 'gemini') ? 'gemini' : 'ninerouter';
+        $config = self::resolve_provider_config($pid, $settings, $role, $model);
+        if (is_wp_error($config)) {
+            return $config;
+        }
+
+        return self::provider_request($config, $messages, $temperature);
     }
 
     public static function extract_ideas($raw): array {
@@ -255,11 +355,11 @@ class APCAI_AI_Client {
         return new WP_Error('json_parse_failed', "Gagal membaca format JSON dari respon AI. Cuplikan teks: \"$snippet\"");
     }
 
-    public static function test_connection() {
-        $settings    = get_option('apcai_settings', []);
-        $ai_provider = $settings['ai_provider'] ?? 'ninerouter';
-
-        if ($ai_provider === 'gemini') {
+    /**
+     * Uji koneksi satu provider tertentu (daftar model + mini chat completion).
+     */
+    private static function test_provider_connection($provider, $settings) {
+        if ($provider === 'gemini') {
             $api_key = trim($settings['gemini_api_key'] ?? '');
             if (empty($api_key)) {
                 return new WP_Error('missing_gemini_key', __('Google Gemini API Key belum diisi.', 'auto-post-content'));
@@ -292,9 +392,13 @@ class APCAI_AI_Client {
                 }
             }
 
-            $writer_model = $settings['model_writer'] ?? 'gemini-2.0-flash';
-            $test_chat = self::chat('', 'Balas satu kata saja: OK', $writer_model, 0.1);
-            $chat_reply = is_wp_error($test_chat) ? ('Peringatan Chat: ' . $test_chat->get_error_message()) : trim($test_chat);
+            $config = self::resolve_provider_config('gemini', $settings, 'writer', (string) ($settings['model_writer'] ?? ''));
+            if (is_wp_error($config)) {
+                $chat_reply = 'Peringatan Chat: ' . $config->get_error_message();
+            } else {
+                $test_chat = self::provider_request($config, [['role' => 'user', 'content' => 'Balas satu kata saja: OK']], 0.1);
+                $chat_reply = is_wp_error($test_chat) ? ('Peringatan Chat: ' . $test_chat->get_error_message()) : trim($test_chat);
+            }
 
             return [
                 'provider' => 'Google Gemini Direct',
@@ -346,15 +450,68 @@ class APCAI_AI_Client {
         }
 
         // Test mini completion untuk memastikan API key dan model benar-benar bisa generate teks
-        $writer_model = $settings['model_writer'] ?? 'openai/gpt-4o';
-        $test_chat = self::chat('', 'Balas satu kata saja: OK', $writer_model, 0.1);
-        $chat_reply = is_wp_error($test_chat) ? ('Peringatan Model Chat: ' . $test_chat->get_error_message()) : trim($test_chat);
+        $config = self::resolve_provider_config('ninerouter', $settings, 'writer', (string) ($settings['model_writer'] ?? ''));
+        if (is_wp_error($config)) {
+            $chat_reply = 'Peringatan Model Chat: ' . $config->get_error_message();
+        } else {
+            $test_chat = self::provider_request($config, [['role' => 'user', 'content' => 'Balas satu kata saja: OK']], 0.1);
+            $chat_reply = is_wp_error($test_chat) ? ('Peringatan Model Chat: ' . $test_chat->get_error_message()) : trim($test_chat);
+        }
 
         return [
             'provider' => '9Router Gateway',
             'models'   => $models,
             'reply'    => $chat_reply,
             'count'    => count($models),
+        ];
+    }
+
+    public static function test_connection() {
+        $settings    = get_option('apcai_settings', []);
+        $ai_provider = $settings['ai_provider'] ?? 'ninerouter';
+
+        if ($ai_provider !== 'hybrid') {
+            $provider = ($ai_provider === 'gemini') ? 'gemini' : 'ninerouter';
+            return self::test_provider_connection($provider, $settings);
+        }
+
+        // Mode kombinasi: uji kedua provider lalu laporkan status masing-masing
+        $labels = [
+            'ninerouter' => '9Router',
+            'gemini'     => 'Gemini Direct',
+        ];
+        $summary_parts = [];
+        $replies       = [];
+        $total_models  = 0;
+        $ok_count      = 0;
+
+        foreach (['ninerouter', 'gemini'] as $pid) {
+            $res = self::test_provider_connection($pid, $settings);
+            if (is_wp_error($res)) {
+                $summary_parts[] = $labels[$pid] . ': GAGAL (' . $res->get_error_message() . ')';
+                continue;
+            }
+            $ok_count++;
+            $count = (int) ($res['count'] ?? 0);
+            $total_models += $count;
+            $summary_parts[] = $labels[$pid] . ': OK (' . $count . ' model)';
+            if (!empty($res['reply'])) {
+                $replies[] = $labels[$pid] . ' -> ' . trim((string) $res['reply']);
+            }
+        }
+
+        $summary = implode(' | ', $summary_parts);
+
+        if ($ok_count === 0) {
+            return new WP_Error('hybrid_test_failed', 'Kedua provider gagal dihubungi. ' . $summary);
+        }
+
+        return [
+            'provider' => 'Kombinasi Gemini + 9Router (Auto-Failover)',
+            'models'   => [],
+            'reply'    => implode(' | ', $replies),
+            'count'    => $total_models,
+            'summary'  => $summary,
         ];
     }
 }

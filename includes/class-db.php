@@ -23,6 +23,72 @@ class APCAI_DB {
         return $wpdb->prefix . 'apcai_landing_pages';
     }
 
+    /**
+     * Migrasi pengaturan sekali jalan saat plugin diperbarui ke v1.6.0+.
+     * - Mengaktifkan mode AI kombinasi Gemini + 9Router (auto-failover dua arah).
+     * - Menambahkan saklar penambahan tag otomatis (default NONAKTIF).
+     */
+    public static function maybe_upgrade_settings() {
+        $schema = (int) get_option('apcai_settings_schema', 0);
+        if ($schema >= 2) {
+            return;
+        }
+
+        $settings = get_option('apcai_settings', []);
+        if (is_array($settings) && !empty($settings)) {
+            $changed = false;
+
+            // Jika sebelumnya memakai Gemini Direct, pindahkan nama model Gemini ke field Gemini khusus,
+            // lalu isi field model utama (9Router) dengan default gateway agar failover dua arah valid.
+            if (($settings['ai_provider'] ?? '') === 'gemini') {
+                $old_writer  = trim((string) ($settings['model_writer'] ?? ''));
+                $old_planner = trim((string) ($settings['model_planner'] ?? ''));
+
+                if ($old_writer !== '' && preg_match('/^(?:google\/)?gemini-/i', $old_writer)) {
+                    if (empty($settings['gemini_model_writer'])) {
+                        $settings['gemini_model_writer'] = $old_writer;
+                    }
+                    $settings['model_writer'] = 'openai/gpt-4o';
+                    $changed = true;
+                }
+                if ($old_planner !== '' && preg_match('/^(?:google\/)?gemini-/i', $old_planner)) {
+                    if (empty($settings['gemini_model_planner'])) {
+                        $settings['gemini_model_planner'] = $old_planner;
+                    }
+                    $settings['model_planner'] = 'openai/gpt-4o-mini';
+                    $changed = true;
+                }
+            }
+
+            if (empty($settings['gemini_model_writer'])) {
+                $settings['gemini_model_writer'] = 'gemini-2.0-flash';
+                $changed = true;
+            }
+            if (empty($settings['gemini_model_planner'])) {
+                $settings['gemini_model_planner'] = 'gemini-2.5-flash';
+                $changed = true;
+            }
+
+            // Aktifkan mode kombinasi Gemini + 9Router sekali jalan pada update ini
+            if (($settings['ai_provider'] ?? '') !== 'hybrid') {
+                $settings['ai_provider'] = 'hybrid';
+                $changed = true;
+            }
+
+            // Saklar penambahan tag otomatis: default NONAKTIF untuk mencegah ledakan tag
+            if (!array_key_exists('enable_auto_tags', $settings)) {
+                $settings['enable_auto_tags'] = '0';
+                $changed = true;
+            }
+
+            if ($changed) {
+                update_option('apcai_settings', $settings);
+            }
+        }
+
+        update_option('apcai_settings_schema', 2);
+    }
+
     public static function install() {
         global $wpdb;
         $charset_collate = $wpdb->get_charset_collate();
@@ -111,10 +177,15 @@ class APCAI_DB {
         // Default plugin options jika belum ada
         if (!get_option('apcai_settings')) {
             $default_settings = [
+                'ai_provider'         => 'hybrid',
+                'gemini_api_key'      => '',
+                'gemini_model_writer' => 'gemini-2.0-flash',
+                'gemini_model_planner'=> 'gemini-2.5-flash',
                 'ninerouter_url'      => 'https://api.9router.com',
                 'ninerouter_key'      => '',
                 'model_writer'        => 'openai/gpt-4o',
                 'model_planner'       => 'openai/gpt-4o-mini',
+                'enable_auto_tags'    => '0',
                 'lang_mode'           => 'dual',
                 'default_lang'        => 'id',
                 'keyword_prompt'      => "Ekstrak dan kembangkan kata kunci entitas SEO:\n1. Target kata kunci utama (Primary Keyword)\n2. 5-8 Entity keywords (LSI / semantic terms) yang relevan\n3. Klasifikasi search intent pengunjung",

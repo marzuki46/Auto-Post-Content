@@ -58,12 +58,29 @@ jQuery(document).ready(function ($) {
         });
     });
 
-    // Toggle AI Provider View
-    $('input[name="ai_provider"]').on('change', function () {
-        const val = $(this).val();
-        if (val === 'gemini') {
+    // Toggle AI Provider View (Gemini | 9Router | Kombinasi/Hybrid)
+    function apcaiApplyProviderUI(val) {
+        const isGemini = val === 'gemini';
+        const isRouter = val === 'ninerouter';
+        const isHybrid = val === 'hybrid';
+
+        if (isGemini || isHybrid) {
             $('#provider-gemini-fields').slideDown(200);
+        } else {
+            $('#provider-gemini-fields').slideUp(200);
+        }
+        if (isRouter || isHybrid) {
+            $('#provider-ninerouter-fields').slideDown(200);
+        } else {
             $('#provider-ninerouter-fields').slideUp(200);
+        }
+        if (isHybrid) {
+            $('#provider-hybrid-models').slideDown(200);
+        } else {
+            $('#provider-hybrid-models').slideUp(200);
+        }
+
+        if (isGemini) {
             $('#help-model-writer').html('Pilihan Gemini: <code>gemini-2.5-pro</code>, <code>gemini-2.0-flash</code>, <code>gemini-1.5-pro</code>');
             $('#help-model-planner').html('Pilihan Gemini: <code>gemini-2.5-flash</code>, <code>gemini-2.0-flash</code>, <code>gemini-1.5-flash</code>');
             if ($('#setting_model_writer').val().includes('gpt-4o')) {
@@ -73,10 +90,9 @@ jQuery(document).ready(function ($) {
                 $('#setting_model_planner').val('gemini-2.5-flash');
             }
         } else {
-            $('#provider-gemini-fields').slideUp(200);
-            $('#provider-ninerouter-fields').slideDown(200);
-            $('#help-model-writer').html('Pilihan: <code>openai/gpt-4o</code>, <code>claude-3-5-sonnet</code>, <code>google/gemini-2.5-pro</code>');
-            $('#help-model-planner').html('Pilihan: <code>openai/gpt-4o-mini</code>, <code>claude-3-5-haiku</code>');
+            const prefix = isHybrid ? 'Model untuk <strong>9Router</strong> (mode kombinasi). ' : '';
+            $('#help-model-writer').html(prefix + 'Pilihan: <code>openai/gpt-4o</code>, <code>claude-3-5-sonnet</code>, <code>google/gemini-2.5-pro</code>');
+            $('#help-model-planner').html(prefix + 'Pilihan: <code>openai/gpt-4o-mini</code>, <code>claude-3-5-haiku</code>');
             if ($('#setting_model_writer').val().startsWith('gemini-')) {
                 $('#setting_model_writer').val('openai/gpt-4o');
             }
@@ -84,6 +100,10 @@ jQuery(document).ready(function ($) {
                 $('#setting_model_planner').val('openai/gpt-4o-mini');
             }
         }
+    }
+
+    $(document).on('change', 'input[name="ai_provider"]', function () {
+        apcaiApplyProviderUI($(this).val());
     });
 
     // Test API Connection
@@ -101,7 +121,8 @@ jQuery(document).ready(function ($) {
                 const count = res.data.count || 0;
                 const reply = res.data.reply ? ' | Balasan Model: "' + res.data.reply + '"' : '';
                 const provider = res.data.provider || 'AI Engine';
-                showNotice('✅ Berhasil Terhubung ke ' + provider + '! ' + count + ' model terdeteksi' + reply, 'success');
+                const summary = res.data.summary ? ' [' + res.data.summary + ']' : '';
+                showNotice('✅ Berhasil Terhubung ke ' + provider + '! ' + count + ' model terdeteksi' + summary + reply, 'success');
             } else {
                 showNotice('❌ ' + (res.data || 'Gagal tersambung ke provider AI.'), 'error');
             }

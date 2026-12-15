@@ -1,4 +1,10 @@
-<?php defined('ABSPATH') || exit; ?>
+<?php
+defined('ABSPATH') || exit;
+$ai_provider = $settings['ai_provider'] ?? 'ninerouter';
+if (!in_array($ai_provider, ['gemini', 'ninerouter', 'hybrid'], true)) {
+    $ai_provider = 'ninerouter';
+}
+?>
 <div class="wrap apcai-wrap">
     <div class="apcai-header">
         <h1><span class="dashicons dashicons-admin-settings" style="font-size:28px;color:#2563eb;"></span> <?php echo esc_html(APCAI_I18n::t('Pengaturan AI, Bahasa, & Prompt SEO', 'AI, Language, & SEO Prompt Settings')); ?></h1>
@@ -10,20 +16,29 @@
             <h2><?php echo esc_html(APCAI_I18n::t('1. Konfigurasi Provider AI Engine & Model', '1. AI Engine Provider & Model Configuration')); ?></h2>
             <div class="apcai-form-group" style="margin-bottom:18px;">
                 <label>Pilihan AI Engine Provider</label>
-                <div style="display:flex;gap:20px;align-items:center;margin-top:6px;">
+                <div style="display:flex;gap:20px;align-items:center;margin-top:6px;flex-wrap:wrap;">
                     <label style="cursor:pointer;display:flex;align-items:center;gap:6px;font-weight:600;">
-                        <input type="radio" name="ai_provider" value="gemini" <?php checked($settings['ai_provider'] ?? 'gemini', 'gemini'); ?>>
+                        <input type="radio" name="ai_provider" value="hybrid" <?php checked($ai_provider, 'hybrid'); ?>>
+                        <span>🔀 Kombinasi Gemini + 9Router (Auto-Failover Dua Arah)</span>
+                    </label>
+                    <label style="cursor:pointer;display:flex;align-items:center;gap:6px;font-weight:600;">
+                        <input type="radio" name="ai_provider" value="gemini" <?php checked($ai_provider, 'gemini'); ?>>
                         <span>✨ Google Gemini Direct (Google AI Studio)</span>
                     </label>
                     <label style="cursor:pointer;display:flex;align-items:center;gap:6px;font-weight:600;">
-                        <input type="radio" name="ai_provider" value="ninerouter" <?php checked($settings['ai_provider'] ?? 'gemini', 'ninerouter'); ?>>
+                        <input type="radio" name="ai_provider" value="ninerouter" <?php checked($ai_provider, 'ninerouter'); ?>>
                         <span>🌐 9Router / OpenAI-Compatible Gateway</span>
                     </label>
                 </div>
+                <?php if ($ai_provider === 'hybrid'): ?>
+                <div class="apcai-help" style="margin-top:8px;color:#1e40af;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:8px 12px;line-height:1.6;">
+                    <strong>Mode Kombinasi aktif:</strong> Sistem mencoba 9Router lebih dulu; jika token habis/limit/error otomatis pindah ke Google Gemini Direct. Sebaliknya jika Gemini yang gagal, otomatis pindah ke 9Router. Isi <strong>API Key Gemini</strong> dan <strong>URL + Key 9Router</strong> agar failover dua arah bekerja penuh.
+                </div>
+                <?php endif; ?>
             </div>
 
             <!-- Fields Google Gemini -->
-            <div id="provider-gemini-fields" style="<?php echo (($settings['ai_provider'] ?? 'gemini') === 'gemini') ? '' : 'display:none;'; ?>background:#f8fafc;padding:16px;border-radius:6px;border:1px solid #e2e8f0;margin-bottom:18px;">
+            <div id="provider-gemini-fields" style="<?php echo in_array($ai_provider, ['gemini', 'hybrid'], true) ? '' : 'display:none;'; ?>background:#f8fafc;padding:16px;border-radius:6px;border:1px solid #e2e8f0;margin-bottom:18px;">
                 <div class="apcai-form-group" style="margin-bottom:0;">
                     <label>Google Gemini API Key <span style="color:#ef4444;">*</span></label>
                     <input type="password" name="gemini_api_key" class="apcai-input" value="<?php echo esc_attr($settings['gemini_api_key'] ?? ''); ?>" placeholder="AIzaSy...">
@@ -32,7 +47,7 @@
             </div>
 
             <!-- Fields 9Router -->
-            <div id="provider-ninerouter-fields" style="<?php echo (($settings['ai_provider'] ?? 'gemini') === 'ninerouter') ? '' : 'display:none;'; ?>background:#f8fafc;padding:16px;border-radius:6px;border:1px solid #e2e8f0;margin-bottom:18px;">
+            <div id="provider-ninerouter-fields" style="<?php echo in_array($ai_provider, ['ninerouter', 'hybrid'], true) ? '' : 'display:none;'; ?>background:#f8fafc;padding:16px;border-radius:6px;border:1px solid #e2e8f0;margin-bottom:18px;">
                 <div style="display:grid;grid-template-columns: 1fr 1fr;gap:20px;">
                     <div class="apcai-form-group" style="margin:0;">
                         <label>URL Endpoint 9Router <span style="color:#ef4444;">*</span></label>
@@ -50,11 +65,13 @@
 
             <div style="display:grid;grid-template-columns: 1fr 1fr;gap:20px;">
                 <div class="apcai-form-group">
-                    <label>Model Penulis Artikel (Writer Model)</label>
-                    <input type="text" name="model_writer" id="setting_model_writer" class="apcai-input" value="<?php echo esc_attr($settings['model_writer'] ?? ((($settings['ai_provider'] ?? 'gemini') === 'gemini') ? 'gemini-2.0-flash' : 'openai/gpt-4o')); ?>">
+                    <label>Model Penulis Artikel (Writer Model)<?php echo ($ai_provider === 'hybrid') ? ' — 9Router' : ''; ?></label>
+                    <input type="text" name="model_writer" id="setting_model_writer" class="apcai-input" value="<?php echo esc_attr($settings['model_writer'] ?? (($ai_provider === 'gemini') ? 'gemini-2.0-flash' : 'openai/gpt-4o')); ?>">
                     <div class="apcai-help" id="help-model-writer">
-                        <?php if (($settings['ai_provider'] ?? 'gemini') === 'gemini'): ?>
+                        <?php if ($ai_provider === 'gemini'): ?>
                             Pilihan Gemini: <code>gemini-2.5-pro</code>, <code>gemini-2.0-flash</code>, <code>gemini-1.5-pro</code>
+                        <?php elseif ($ai_provider === 'hybrid'): ?>
+                            Model untuk <strong>9Router</strong> (mode kombinasi). Pilihan: <code>openai/gpt-4o</code>, <code>claude-3-5-sonnet</code>, <code>google/gemini-2.5-pro</code>
                         <?php else: ?>
                             Pilihan: <code>openai/gpt-4o</code>, <code>claude-3-5-sonnet</code>, <code>google/gemini-2.5-pro</code>
                         <?php endif; ?>
@@ -62,14 +79,33 @@
                 </div>
 
                 <div class="apcai-form-group">
-                    <label>Model Perencana & Riset (Planner Model)</label>
-                    <input type="text" name="model_planner" id="setting_model_planner" class="apcai-input" value="<?php echo esc_attr($settings['model_planner'] ?? ((($settings['ai_provider'] ?? 'gemini') === 'gemini') ? 'gemini-2.5-flash' : 'openai/gpt-4o-mini')); ?>">
+                    <label>Model Perencana & Riset (Planner Model)<?php echo ($ai_provider === 'hybrid') ? ' — 9Router' : ''; ?></label>
+                    <input type="text" name="model_planner" id="setting_model_planner" class="apcai-input" value="<?php echo esc_attr($settings['model_planner'] ?? (($ai_provider === 'gemini') ? 'gemini-2.5-flash' : 'openai/gpt-4o-mini')); ?>">
                     <div class="apcai-help" id="help-model-planner">
-                        <?php if (($settings['ai_provider'] ?? 'gemini') === 'gemini'): ?>
+                        <?php if ($ai_provider === 'gemini'): ?>
                             Pilihan Gemini: <code>gemini-2.5-flash</code>, <code>gemini-2.0-flash</code>, <code>gemini-1.5-flash</code>
+                        <?php elseif ($ai_provider === 'hybrid'): ?>
+                            Model untuk <strong>9Router</strong> (mode kombinasi). Pilihan: <code>openai/gpt-4o-mini</code>, <code>claude-3-5-haiku</code>
                         <?php else: ?>
                             Pilihan: <code>openai/gpt-4o-mini</code>, <code>claude-3-5-haiku</code>
                         <?php endif; ?>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Model Gemini Direct khusus mode kombinasi -->
+            <div id="provider-hybrid-models" style="<?php echo ($ai_provider === 'hybrid') ? '' : 'display:none;'; ?>background:#f8fafc;padding:16px;border-radius:6px;border:1px solid #e2e8f0;margin-top:16px;">
+                <div style="font-weight:700;font-size:13px;color:#0f172a;margin-bottom:10px;">🔀 Model Google Gemini Direct (dipakai saat failover di mode kombinasi)</div>
+                <div style="display:grid;grid-template-columns: 1fr 1fr;gap:20px;">
+                    <div class="apcai-form-group" style="margin:0;">
+                        <label>Gemini Writer Model</label>
+                        <input type="text" name="gemini_model_writer" class="apcai-input" value="<?php echo esc_attr($settings['gemini_model_writer'] ?? 'gemini-2.0-flash'); ?>">
+                        <div class="apcai-help">Pilihan: <code>gemini-2.0-flash</code>, <code>gemini-2.5-pro</code>, <code>gemini-2.5-flash</code></div>
+                    </div>
+                    <div class="apcai-form-group" style="margin:0;">
+                        <label>Gemini Planner Model</label>
+                        <input type="text" name="gemini_model_planner" class="apcai-input" value="<?php echo esc_attr($settings['gemini_model_planner'] ?? 'gemini-2.5-flash'); ?>">
+                        <div class="apcai-help">Pilihan: <code>gemini-2.5-flash</code>, <code>gemini-2.0-flash</code>, <code>gemini-1.5-flash</code></div>
                     </div>
                 </div>
             </div>
@@ -531,9 +567,35 @@
             </div>
         </div>
 
-        <!-- 8. Status Pembaruan Sistem (Cloud OTA Status) -->
+        <!-- 8. Kontrol Penambahan Tag Artikel (Anti-Spam Tag) -->
         <div class="apcai-card">
-            <h2><?php echo esc_html(APCAI_I18n::t('8. Status Sistem & Pembaruan Cloud Otomatis', '8. System Status & Pro Cloud Updates')); ?></h2>
+            <h2><?php echo esc_html(APCAI_I18n::t('8. Kontrol Penambahan Tag Artikel (Anti-Spam Tag)', '8. Article Tag Addition Control (Anti Tag-Spam)')); ?></h2>
+            <div style="background:#fff7ed;padding:16px 20px;border-radius:8px;border:1px solid #fed7aa;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">
+                    <div style="display:flex;align-items:flex-start;gap:10px;">
+                        <span style="font-size:20px;">🏷️</span>
+                        <div>
+                            <div style="font-weight:700;color:#9a3412;font-size:14px;">Penambahan Tag Otomatis ke Artikel Baru</div>
+                            <div style="font-size:12px;color:#7c2d12;margin-top:3px;line-height:1.55;">
+                                Jika <strong>ON</strong>, setiap artikel baru otomatis diberi tag dari kata kunci AI (bisa membuat tag baru hingga batas 400 tag). Jika <strong>OFF</strong>, artikel baru tidak diberi tag otomatis sehingga tidak ada ledakan tag baru.<br>
+                                <strong>Generate konten/copywriting untuk tag yang sudah ada tetap berjalan normal</strong> melalui menu <em>Tag Copywriting Hub</em>. Berlaku juga untuk penambahan tag pada fitur <em>SEO Focus Keyphrase Auto-Injector</em>.
+                            </div>
+                        </div>
+                    </div>
+                    <label class="apcai-switch" style="flex-shrink:0;">
+                        <input type="checkbox" name="enable_auto_tags" id="enable_auto_tags" value="1" <?php checked($settings['enable_auto_tags'] ?? '0', '1'); ?>>
+                        <span class="apcai-slider"></span>
+                    </label>
+                </div>
+                <div style="margin-top:10px;font-size:12px;color:#9a3412;">
+                    Status saat ini: <strong><?php echo (($settings['enable_auto_tags'] ?? '0') === '1') ? 'AKTIF (menambah tag otomatis)' : 'NONAKTIF (tidak menambah tag baru)'; ?></strong>
+                </div>
+            </div>
+        </div>
+
+        <!-- 9. Status Pembaruan Sistem (Cloud OTA Status) -->
+        <div class="apcai-card">
+            <h2><?php echo esc_html(APCAI_I18n::t('9. Status Sistem & Pembaruan Cloud Otomatis', '9. System Status & Pro Cloud Updates')); ?></h2>
             <p style="color:var(--apcai-slate-500);font-size:13px;margin-top:-6px;margin-bottom:16px;">
                 <?php echo esc_html(APCAI_I18n::t(
                     'Sistem terhubung langsung ke cloud release channel resmi. Peningkatan model AI, algoritma indexing, dan patch keamanan diterapkan otomatis.',

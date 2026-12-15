@@ -122,7 +122,7 @@ Format Output WAJIB JSON murni:
             $context['time_prompt'] . "\n\n" .
             $context['memory_prompt'] . "\n\nRancang blueprint outline komprehensif untuk topik di atas:";
 
-        $raw = APCAI_AI_Client::chat($system_prompt, $user_prompt, $model, 0.5);
+        $raw = APCAI_AI_Client::chat($system_prompt, $user_prompt, $model, 0.5, 'planner');
         if (is_wp_error($raw)) {
             return $raw;
         }

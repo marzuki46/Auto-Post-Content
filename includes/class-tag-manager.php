@@ -1304,7 +1304,7 @@ Jika semua tag di daftar layak dipertahankan, balas dengan array kosong: []";
             $ai_prompt_user = "Berikut daftar tag yang perlu Anda evaluasi:\n" . implode("\n", $tag_sample_list);
 
             $model = $settings['model_planner'] ?? 'gemini-2.5-flash';
-            $ai_res = APCAI_AI_Client::chat($ai_prompt_system, $ai_prompt_user, $model, 0.2);
+            $ai_res = APCAI_AI_Client::chat($ai_prompt_system, $ai_prompt_user, $model, 0.2, 'planner');
 
             if (!is_wp_error($ai_res)) {
                 $clean_json = preg_replace('/```json\s*|\s*```/', '', trim($ai_res));
