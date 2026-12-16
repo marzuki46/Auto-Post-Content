@@ -6,6 +6,31 @@ class APCAI_AI_Client {
     const HYBRID_FAILOVER_TTL = 900; // Detik (15 menit) cooldown provider yang gagal sebelum dicoba lebih dulu lagi
     const DEFAULT_TIMEOUT = 60;      // Detik. 180 detik terlalu lama untuk cron (2 provider = 6 menit).
     const PERMANENT_OPTION = 'apcai_ai_permanent_error'; // option array: provider => detail error permanen
+    const MIN_CONTENT_WORDS = 300; // v1.6.4: hasil < 300 kata dianggap gagal (konten pendek/kosong)
+
+    /** Ambang kata bisa di-override via setting ai_min_words (default 300). */
+    private static function min_content_words($settings) {
+        return max(1, (int) ($settings['ai_min_words'] ?? self::MIN_CONTENT_WORDS));
+    }
+
+    /**
+     * Ambil daftar model fallback untuk satu provider/role dari setting (dipisah koma).
+     */
+    private static function get_model_fallbacks($provider, $settings, $role = 'writer') {
+        $key = ($provider === 'gemini') ? 'gemini_model_' . $role . '_fallback' : 'model_' . $role . '_fallback';
+        $raw = (string) ($settings[$key] ?? '');
+        if (trim($raw) === '') {
+            return [];
+        }
+        $models = array_map('trim', explode(',', $raw));
+        $models = array_values(array_filter($models, static fn($m) => $m !== ''));
+        return array_slice($models, 0, 5); // batasi maksimal 5 per percobaan
+    }
+
+    /** Hitung kata dari teks hasil AI (tag HTML ikut dibersihkan). */
+    public static function count_words($text): int {
+        return str_word_count(strip_tags((string) $text));
+    }
 
     /**
      * Klasifikasi kegagalanprovider.
@@ -75,14 +100,15 @@ class APCAI_AI_Client {
 
             $default_gemini = ($role === 'planner') ? 'gemini-2.5-flash' : 'gemini-2.0-flash';
 
-            if ($is_hybrid) {
+            if (!empty($model)) {
+                // v1.6.4: override model (dipakai daftar fallback di mode hybrid).
+                $gemini_model = trim((string) $model);
+            } elseif ($is_hybrid) {
                 // Mode kombinasi: model Gemini diambil dari field khusus Gemini Direct
                 $gemini_model = trim((string) ($settings['gemini_model_' . $role] ?? ''));
                 if ($gemini_model === '') {
                     $gemini_model = $default_gemini;
                 }
-            } elseif (!empty($model)) {
-                $gemini_model = $model;
             } else {
                 $gemini_model = trim((string) ($settings['gemini_model_' . $role] ?? ''));
                 if ($gemini_model === '') {
@@ -265,38 +291,60 @@ class APCAI_AI_Client {
             $errors = [];
             $permanent = self::get_permanent_errors();
             foreach (self::get_hybrid_order() as $pid) {
-                $config = self::resolve_provider_config($pid, $settings, $role, $model);
-                if (is_wp_error($config)) {
-                    $errors[] = $config->get_error_message();
-                    continue;
-                }
-
                 // Provider dengan error permanen (model/key rusak) tidak dicoba sama sekali.
                 if (isset($permanent[$pid])) {
-                    $errors[] = $config['label'] . ': DINONAKTIFKAN (error permanen — ' . $permanent[$pid]['message'] . ')';
+                    $errors[] = $pid . ': DINONAKTIFKAN (error permanen — ' . $permanent[$pid]['message'] . ')';
                     continue;
                 }
 
-                $result = self::provider_request($config, $messages, $temperature);
-                if (!is_wp_error($result)) {
+                // v1.6.4: model utama dulu, lalu fallback berurutan.
+                $candidates = array_merge(
+                    ['__primary__'],
+                    self::get_model_fallbacks($pid, $settings, $role)
+                );
+                $provider_failed_permanent = false;
+
+                foreach ($candidates as $candidate) {
+                    $override = ($candidate === '__primary__') ? '' : $candidate;
+                    $config = self::resolve_provider_config($pid, $settings, $role, $override);
+                    if (is_wp_error($config)) {
+                        $errors[] = $config->get_error_message();
+                        continue;
+                    }
+
+                    $result = self::provider_request($config, $messages, $temperature);
+                    if (is_wp_error($result)) {
+                        $kind = $result->apcai_kind ?? self::classify_error(0, $result->get_error_message());
+                        $errors[] = $config['label'] . ' [' . $config['model'] . ']: ' . $result->get_error_message();
+                        if ($kind === 'permanent') {
+                            $provider_failed_permanent = true;
+                        }
+                        // Coba model fallback berikutnya dalam provider yang sama.
+                        continue;
+                    }
+
+                    // v1.6.4: tolak hasil pendek/kosong → pindah ke model fallback berikutnya.
+                    $words = self::count_words($result);
+                    $min_words = self::min_content_words($settings);
+                    if ($words < $min_words) {
+                        $errors[] = $config['label'] . ' [' . $config['model'] . ']: hasil hanya ' . $words . ' kata (< ' . $min_words . ')';
+                        continue;
+                    }
+
                     delete_transient('apcai_ai_down_' . $pid);
                     self::clear_permanent_error($pid);
                     return $result;
                 }
 
-                $kind = $result->apcai_kind ?? self::classify_error(0, $result->get_error_message());
-                if ($kind === 'permanent') {
-                    // Jangan di-retry tiap 15 menit. Simpan permanen sampai user ganti model/key.
-                    self::mark_permanent_error($pid, $result->get_error_message());
-                    $errors[] = $config['label'] . ': ERROR PERMANEN — ' . $result->get_error_message();
+                // Semua model pada provider ini gagal/hasil pendek.
+                if ($provider_failed_permanent) {
+                    self::mark_permanent_error($pid, implode(' | ', $errors));
                 } else {
-                    // Transient (503/429/timeout): cooldown 900 detik lalu dicoba lagi.
-                    set_transient('apcai_ai_down_' . $pid, $result->get_error_message(), self::HYBRID_FAILOVER_TTL);
-                    $errors[] = $config['label'] . ': ' . $result->get_error_message();
+                    set_transient('apcai_ai_down_' . $pid, implode(' | ', $errors), self::HYBRID_FAILOVER_TTL);
                 }
             }
 
-            return new WP_Error('all_ai_providers_failed', 'Semua provider AI gagal. ' . implode(' | ', $errors));
+            return new WP_Error('all_ai_providers_failed', 'Semua provider AI gagal atau menghasilkan konten < ' . self::min_content_words($settings) . ' kata. ' . implode(' | ', $errors));
         }
 
         $pid    = ($ai_provider === 'gemini') ? 'gemini' : 'ninerouter';
@@ -577,6 +625,7 @@ class APCAI_AI_Client {
         $replies       = [];
         $total_models  = 0;
         $ok_count      = 0;
+        $models_by_provider = []; // v1.6.4: untuk dropdown model aktif di Settings
 
         foreach (['ninerouter', 'gemini'] as $pid) {
             $res = self::test_provider_connection($pid, $settings);
@@ -587,6 +636,7 @@ class APCAI_AI_Client {
             $ok_count++;
             $count = (int) ($res['count'] ?? 0);
             $total_models += $count;
+            $models_by_provider[$pid] = array_values(array_map('strval', (array) ($res['models'] ?? [])));
             $summary_parts[] = $labels[$pid] . ': OK (' . $count . ' model)';
             if (!empty($res['reply'])) {
                 $replies[] = $labels[$pid] . ' -> ' . trim((string) $res['reply']);
@@ -602,6 +652,7 @@ class APCAI_AI_Client {
         return [
             'provider' => 'Kombinasi Gemini + 9Router (Auto-Failover)',
             'models'   => [],
+            'models_by_provider' => $models_by_provider,
             'reply'    => implode(' | ', $replies),
             'count'    => $total_models,
             'summary'  => $summary,

@@ -317,6 +317,17 @@ class APCAI_Admin {
         if (isset($input['ai_request_timeout'])) {
             $current['ai_request_timeout'] = max(15, min(180, absint($input['ai_request_timeout'])));
         }
+        if (isset($input['ai_min_words'])) {
+            $current['ai_min_words'] = max(1, min(2000, absint($input['ai_min_words'])));
+        }
+
+        // v1.6.4: daftar model fallback — bersihkan spasi & batasi 5 model.
+        foreach (['model_writer_fallback', 'model_planner_fallback'] as $fb_key) {
+            if (isset($input[$fb_key])) {
+                $parts = array_values(array_filter(array_map('trim', explode(',', (string) $input[$fb_key])), 'strlen'));
+                $current[$fb_key] = implode(', ', array_slice($parts, 0, 5));
+            }
+        }
 
         // User baru saja menyimpan kredensial/model: beri kesempatan coba lagi
         // dengan menghapus penanda error permanen provider.

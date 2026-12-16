@@ -110,6 +110,32 @@ if (!in_array($ai_provider, ['gemini', 'ninerouter', 'hybrid'], true)) {
                 </div>
             </div>
 
+            <!-- v1.6.4: Daftar model fallback 9Router (dipakai saat error/hasil < 300 kata) -->
+            <div id="provider-router-fallback" style="<?php echo in_array($ai_provider, ['ninerouter', 'hybrid'], true) ? '' : 'display:none;'; ?>background:#fffbeb;padding:16px;border-radius:6px;border:1px solid #fde68a;margin-top:16px;">
+                <div style="font-weight:700;font-size:13px;color:#92400e;margin-bottom:10px;">🔄 Model Cadangan 9Router (Auto-Pindah)</div>
+                <div class="apcai-help" style="margin-bottom:12px;line-height:1.6;">
+                    Jika model utama error <strong>atau</strong> menghasilkan kurang dari 300 kata, plugin otomatis mencoba model berikutnya dalam daftar ini, lalu berpindah ke Gemini. Gunakan tombol <strong>Uji Koneksi API</strong> untuk mengisi dropdown model aktif dari 9Router.
+                </div>
+                <div style="display:grid;grid-template-columns: 1fr 1fr;gap:20px;">
+                    <div class="apcai-form-group" style="margin:0;">
+                        <label>Writer — Model Cadangan (dipisah koma)</label>
+                        <select name="model_writer_fallback_select" id="model_writer_fallback_select" class="apcai-select">
+                            <option value="">— Ambil dari Uji Koneksi —</option>
+                        </select>
+                        <input type="text" name="model_writer_fallback" id="model_writer_fallback" class="apcai-input" style="margin-top:6px;" value="<?php echo esc_attr($settings['model_writer_fallback'] ?? ''); ?>" placeholder="openai/gpt-4o, google/gemini-2.5-pro">
+                        <div class="apcai-help">Maksimal 5 model. Urutan pertama yang dicoba lebih dulu.</div>
+                    </div>
+                    <div class="apcai-form-group" style="margin:0;">
+                        <label>Planner — Model Cadangan (dipisah koma)</label>
+                        <select name="model_planner_fallback_select" id="model_planner_fallback_select" class="apcai-select">
+                            <option value="">— Ambil dari Uji Koneksi —</option>
+                        </select>
+                        <input type="text" name="model_planner_fallback" id="model_planner_fallback" class="apcai-input" style="margin-top:6px;" value="<?php echo esc_attr($settings['model_planner_fallback'] ?? ''); ?>" placeholder="openai/gpt-4o-mini, google/gemini-2.5-flash">
+                        <div class="apcai-help">Dipakai untuk riset topik & perencanaan konten tag.</div>
+                    </div>
+                </div>
+            </div>
+
             <?php
             $permanent_errors = class_exists('APCAI_AI_Client') ? APCAI_AI_Client::get_permanent_errors() : [];
             if (!empty($permanent_errors)):
@@ -125,11 +151,16 @@ if (!in_array($ai_provider, ['gemini', 'ninerouter', 'hybrid'], true)) {
             endif;
             ?>
 
-            <div style="display:grid;grid-template-columns: 1fr 1fr;gap:20px;margin-top:16px;">
+            <div style="display:grid;grid-template-columns: 1fr 1fr 1fr;gap:20px;margin-top:16px;">
                 <div class="apcai-form-group" style="margin:0;">
                     <label>Timeout Request AI (detik)</label>
                     <input type="number" name="ai_request_timeout" class="apcai-input" min="15" max="180" value="<?php echo esc_attr((int) ($settings['ai_request_timeout'] ?? 60)); ?>">
                     <div class="apcai-help">Default 60 detik. Dulu 180 detik menyebabkan cron macet hingga 6 menit saat dua provider gagal.</div>
+                </div>
+                <div class="apcai-form-group" style="margin:0;">
+                    <label>Ambang Minimum Kata Hasil AI</label>
+                    <input type="number" name="ai_min_words" class="apcai-input" min="1" max="2000" value="<?php echo esc_attr((int) ($settings['ai_min_words'] ?? 300)); ?>">
+                    <div class="apcai-help">Default 300. Hasil di bawah ambang dianggap gagal dan memicu pindah model/provider.</div>
                 </div>
                 <div class="apcai-form-group" style="margin:0;">
                     <label>Status Failover Saat Ini</label>

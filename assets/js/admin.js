@@ -71,8 +71,10 @@ jQuery(document).ready(function ($) {
         }
         if (isRouter || isHybrid) {
             $('#provider-ninerouter-fields').slideDown(200);
+            $('#provider-router-fallback').slideDown(200);
         } else {
             $('#provider-ninerouter-fields').slideUp(200);
+            $('#provider-router-fallback').slideUp(200);
         }
         if (isHybrid) {
             $('#provider-hybrid-models').slideDown(200);
@@ -106,6 +108,46 @@ jQuery(document).ready(function ($) {
         apcaiApplyProviderUI($(this).val());
     });
 
+    // v1.6.4: isi dropdown model cadangan dari daftar model aktif 9Router.
+    function fillModelDropdowns(models) {
+        if (!Array.isArray(models) || !models.length) return;
+        const currentWriter = $('#setting_model_writer').val();
+        const currentPlanner = $('#setting_model_planner').val();
+        $.each(models, function (_, model) {
+            if (!model) return;
+            if (model !== currentWriter) {
+                $('<option/>', { value: model, text: model }).appendTo('#model_writer_fallback_select');
+            }
+            if (model !== currentPlanner) {
+                $('<option/>', { value: model, text: model }).appendTo('#model_planner_fallback_select');
+            }
+        });
+    }
+
+    $(document).on('change', '#model_writer_fallback_select', function () {
+        const val = $(this).val();
+        if (!val) return;
+        const $input = $('#model_writer_fallback');
+        const current = $input.val() ? $input.val().split(',').map(function (s) { return s.trim(); }) : [];
+        if (current.indexOf(val) === -1) {
+            current.push(val);
+            $input.val(current.join(', '));
+        }
+        $(this).val('');
+    });
+
+    $(document).on('change', '#model_planner_fallback_select', function () {
+        const val = $(this).val();
+        if (!val) return;
+        const $input = $('#model_planner_fallback');
+        const current = $input.val() ? $input.val().split(',').map(function (s) { return s.trim(); }) : [];
+        if (current.indexOf(val) === -1) {
+            current.push(val);
+            $input.val(current.join(', '));
+        }
+        $(this).val('');
+    });
+
     // Test API Connection
     $('#btn-test-api').on('click', function (e) {
         e.preventDefault();
@@ -122,6 +164,11 @@ jQuery(document).ready(function ($) {
                 const reply = res.data.reply ? ' | Balasan Model: "' + res.data.reply + '"' : '';
                 const provider = res.data.provider || 'AI Engine';
                 const summary = res.data.summary ? ' [' + res.data.summary + ']' : '';
+                // v1.6.4: isi dropdown model aktif dari hasil Uji Koneksi.
+                let models = res.data.models_by_provider && res.data.models_by_provider.ninerouter
+                    ? res.data.models_by_provider.ninerouter
+                    : (res.data.models || []);
+                fillModelDropdowns(models);
                 showNotice('✅ Berhasil Terhubung ke ' + provider + '! ' + count + ' model terdeteksi' + summary + reply, 'success');
             } else {
                 showNotice('❌ ' + (res.data || 'Gagal tersambung ke provider AI.'), 'error');

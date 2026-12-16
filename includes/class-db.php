@@ -139,6 +139,54 @@ class APCAI_DB {
         update_option('apcai_settings_schema', 3);
     }
 
+    /**
+     * Migrasi v1.6.4 (schema 4): tambah daftar model fallback kosong.
+     * Tidak mengubah model utama / provider / toggle apa pun yang dipilih user.
+     */
+    public static function maybe_upgrade_model_fallback_settings() {
+        $schema = (int) get_option('apcai_settings_schema', 0);
+        if ($schema >= 4) {
+            return;
+        }
+
+        $settings = get_option('apcai_settings', []);
+        if (is_array($settings)) {
+            $changed = false;
+            foreach (['model_writer_fallback', 'model_planner_fallback'] as $key) {
+                if (!array_key_exists($key, $settings)) {
+                    $settings[$key] = '';
+                    $changed = true;
+                }
+            }
+            if (!array_key_exists('ai_min_words', $settings)) {
+                $settings['ai_min_words'] = 300;
+                $changed = true;
+            }
+            // Mode lama memakai model 404; pastikan ada fallback sehat di daftar.
+            if (($settings['model_writer'] ?? '') === 'antigravity/gemini-3.8-flash'
+                && !str_contains((string) ($settings['model_writer_fallback'] ?? ''), 'openai/gpt-4o')) {
+                $existing = trim((string) ($settings['model_writer_fallback'] ?? ''));
+                $settings['model_writer_fallback'] = $existing === ''
+                    ? 'openai/gpt-4o, google/gemini-2.5-pro'
+                    : 'openai/gpt-4o, ' . $existing;
+                $changed = true;
+            }
+            if (($settings['model_planner'] ?? '') === 'antigravity/gemini-3.8-flash'
+                && !str_contains((string) ($settings['model_planner_fallback'] ?? ''), 'openai/gpt-4o-mini')) {
+                $existing = trim((string) ($settings['model_planner_fallback'] ?? ''));
+                $settings['model_planner_fallback'] = $existing === ''
+                    ? 'openai/gpt-4o-mini, google/gemini-2.5-flash'
+                    : 'openai/gpt-4o-mini, ' . $existing;
+                $changed = true;
+            }
+            if ($changed) {
+                update_option('apcai_settings', $settings);
+            }
+        }
+
+        update_option('apcai_settings_schema', 4);
+    }
+
     public static function install() {
         global $wpdb;
         $charset_collate = $wpdb->get_charset_collate();
@@ -235,7 +283,10 @@ class APCAI_DB {
                 'ninerouter_key'      => '',
                 'model_writer'        => 'openai/gpt-4o',
                 'model_planner'       => 'openai/gpt-4o-mini',
+                'model_writer_fallback'  => '',
+                'model_planner_fallback' => '',
                 'ai_request_timeout'  => 60,
+                'ai_min_words'        => 300,
                 'enable_auto_tags'    => '0',
                 'lang_mode'           => 'dual',
                 'default_lang'        => 'id',
