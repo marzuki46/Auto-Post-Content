@@ -334,10 +334,11 @@ class APCAI_SEO_Helper {
         // 1. Injeksi target keyword ke Yoast & Rank Math
         self::set_post_focus_keyword($post_id, $focus_kw);
 
-        // 2. Hitung timestamp revisi alami: 15 sampai 45 menit setelah tanggal terbit
+        // 2. Timestamp revisi alami: 15 sampai 45 menit setelah terbit,
+        //    tetapi TIDAK boleh melampaui waktu sekarang (v1.6.2).
         $orig_time = strtotime($post->post_date);
         $jitter_sec = rand($jitter_min * 60, $jitter_max * 60);
-        $mod_timestamp = $orig_time + $jitter_sec;
+        $mod_timestamp = min(current_time('timestamp'), $orig_time + $jitter_sec);
 
         $mod_date     = date('Y-m-d H:i:s', $mod_timestamp);
         $mod_date_gmt = gmdate('Y-m-d H:i:s', $mod_timestamp);

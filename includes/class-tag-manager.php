@@ -216,7 +216,14 @@ class APCAI_Tag_Manager {
             if ($kses_hooked) {
                 add_filter('pre_term_description', 'wp_filter_kses');
             }
+            self::invalidate_tag_cache();
         }
+    }
+
+    /** Invalidasi cache statistik/empty tags setelah konten tag berubah (v1.6.2). */
+    public static function invalidate_tag_cache() {
+        delete_transient('apcai_tags_stats_v2');
+        delete_transient('apcai_empty_tags_v2');
     }
 
     /**
@@ -245,6 +252,11 @@ class APCAI_Tag_Manager {
      * Ambil statistik tag keseluruhan
      */
     public static function get_tags_stats(): array {
+        $cached = get_transient('apcai_tags_stats_v2');
+        if (is_array($cached)) {
+            return $cached;
+        }
+
         $tags = get_terms([
             'taxonomy'   => 'post_tag',
             'hide_empty' => false,
@@ -263,17 +275,24 @@ class APCAI_Tag_Manager {
             }
         }
 
-        return [
+        $result = [
             'total'  => $total,
             'filled' => $filled,
             'empty'  => max(0, $total - $filled),
         ];
+        set_transient('apcai_tags_stats_v2', $result, 5 * MINUTE_IN_SECONDS);
+        return $result;
     }
 
     /**
      * Ambil daftar tag yang belum ada kontennya atau kurang dari ambang batas kata
      */
     public static function get_empty_tags(): array {
+        $cached = get_transient('apcai_empty_tags_v2');
+        if (is_array($cached)) {
+            return $cached;
+        }
+
         $tags = get_terms([
             'taxonomy'   => 'post_tag',
             'hide_empty' => false,
@@ -292,6 +311,7 @@ class APCAI_Tag_Manager {
                 }
             }
         }
+        set_transient('apcai_empty_tags_v2', $empty, 5 * MINUTE_IN_SECONDS);
         return $empty;
     }
 
@@ -653,6 +673,7 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
         if ($rendered) {
             return;
         }
+        $rendered = true; // Tandai dipanggil terlepas dari hasil; cegah render ganda.
 
         $term_id = get_queried_object_id();
         if (!$term_id) {
@@ -670,13 +691,31 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
             return;
         }
 
-        $rendered = true;
-        $content = self::enforce_single_h1($content);
-
         echo "\n<!-- APCAI Tag Copywriting Hub (MOFU Below Posts) -->\n";
         echo '<section class="apcai-tag-archive-hub" style="margin-top:48px;margin-bottom:32px;padding:32px 28px;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 4px 6px -1px rgba(0,0,0,0.05);line-height:1.75;color:#1e293b;">';
-        echo $content;
+        echo self::safe_tag_output($content);
         echo "</section>\n";
+    }
+
+    /**
+     * Sanitasi konten tag sebelum dicetak ke frontend (v1.6.2).
+     * Konten berasal dari AI/meta term — tetap treated sebagai untrusted.
+     */
+    private static function safe_tag_output(string $content): string {
+        $allowed = [
+            'p' => ['style'=>true], 'br'=>[], 'h1'=>['style'=>true], 'h2'=>['style'=>true],
+            'h3'=>['style'=>true], 'h4'=>['style'=>true], 'h5'=>[], 'h6'=>[],
+            'strong'=>[], 'b'=>[], 'em'=>[], 'i'=>[], 'u'=>[], 's'=>[], 'mark'=>[],
+            'ul'=>['style'=>true], 'ol'=>['style'=>true], 'li'=>[],
+            'blockquote'=>['style'=>true], 'pre'=>[], 'code'=>['class'=>true],
+            'a' => ['href'=>true, 'title'=>true, 'target'=>true, 'rel'=>true, 'style'=>true],
+            'img' => ['src'=>true, 'alt'=>true, 'title'=>true, 'loading'=>true, 'style'=>true],
+            'table'=>['style'=>true], 'thead'=>[], 'tbody'=>[], 'tr'=>[],
+            'th'=>['style'=>true], 'td'=>['style'=>true],
+            'div'=>['class'=>true, 'style'=>true], 'section'=>['class'=>true, 'style'=>true],
+            'span'=>['style'=>true], 'hr'=>[],
+        ];
+        return wp_kses(self::enforce_single_h1($content), $allowed);
     }
 
     /**
@@ -690,11 +729,11 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
         if (!$term_id) {
             return '';
         }
-        $content = get_term_meta($term_id, '_apcai_tag_copywriting', true);
+        $content = self::get_effective_tag_content($term_id);
         if (empty($content)) {
             return '';
         }
-        return '<div class="apcai-tag-archive-hub" style="margin-top:32px;padding:28px 24px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;line-height:1.75;">' . self::enforce_single_h1($content) . '</div>';
+        return '<div class="apcai-tag-archive-hub" style="margin-top:32px;padding:28px 24px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;line-height:1.75;">' . self::safe_tag_output($content) . '</div>';
     }
 
     /**

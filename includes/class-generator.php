@@ -518,9 +518,11 @@ Balas HANYA dengan JSON array valid tanpa teks pengantar:
                 } else {
                     // Sisipkan sebelum heading H2 terakhir
                     $cta_box = "\n\nUntuk informasi pemesanan, paket penawaran, dan detail lebih lanjut, {$lp_link_md}.\n\n";
-                    $last_h2_pos = strrpos($content_md, '## ');
-                    if ($last_h2_pos !== false) {
-                        $content_md = substr_replace($content_md, $cta_box, $last_h2_pos, 0);
+                    // strrpos('## ') juga cocok pada '### Heading' (H3). Pakai regex
+                    // yang hanya mencocokkan H2 di awal baris.
+                    if (preg_match_all('/^##\s+.+$/m', $content_md, $h2_matches, PREG_OFFSET_CAPTURE)) {
+                        $last_match = end($h2_matches[0]);
+                        $content_md = substr_replace($content_md, $cta_box, $last_match[1], 0);
                     } else {
                         $content_md .= $cta_box;
                     }
@@ -946,8 +948,14 @@ Format Output WAJIB JSON murni:
 
         $lines = explode("\n", $md);
         $html = '';
-        $in_list = false;
+        $open_list = null;   // 'ul' | 'ol' | null
         $table_buffer = [];
+        $code_buffer = [];
+        $in_code = false;
+        $code_lang = '';
+        $quote_buffer = [];
+        $list_stack = [];   // stack of ['tag'=>'ul|ol','indent'=>int]
+        $last_item_indent = 0;
 
         $flush_table = function() use (&$html, &$table_buffer) {
             if (!empty($table_buffer)) {
@@ -955,68 +963,123 @@ Format Output WAJIB JSON murni:
                 $table_buffer = [];
             }
         };
+        $close_list = function() use (&$html, &$open_list, &$list_stack, &$last_item_indent) {
+            while (!empty($list_stack)) {
+                $tag = array_pop($list_stack)['tag'];
+                $html .= "</{$tag}>\n";
+            }
+            $open_list = null;
+            $last_item_indent = 0;
+        };
+        $flush_quote = function() use (&$html, &$quote_buffer) {
+            if (!empty($quote_buffer)) {
+                $inner = self::markdown_to_html(implode("\n", $quote_buffer));
+                $html .= '<blockquote style="border-left:4px solid #cbd5e1;padding-left:18px;margin:18px 0;color:#475569;">' . $inner . "</blockquote>\n";
+                $quote_buffer = [];
+            }
+        };
 
         foreach ($lines as $line) {
             $trimmed = trim($line);
 
-            // Deteksi baris Markdown Table (| cell | cell |)
-            if (!empty($trimmed) && str_starts_with($trimmed, '|') && str_ends_with($trimmed, '|')) {
-                if ($in_list) {
-                    $html .= "</ul>\n";
-                    $in_list = false;
+            // Fence kode ```php ... ``` — dijangan diproses inline markdown.
+            if (preg_match('/^\s*```\s*([\w+-]*)\s*$/', $line, $m)) {
+                if ($in_code) {
+                    $lang_class = $code_lang !== '' ? ' class="language-' . esc_attr($code_lang) . '"' : '';
+                    $html .= '<pre><code' . $lang_class . '>' . esc_html(implode("\n", $code_buffer)) . "</code></pre>\n";
+                    $code_buffer = [];
+                    $in_code = false;
+                    $code_lang = '';
+                } else {
+                    $flush_table(); $close_list(); $flush_quote();
+                    $in_code = true;
+                    $code_lang = strtolower($m[1] ?? '');
                 }
+                continue;
+            }
+            if ($in_code) {
+                $code_buffer[] = $line; // preserve indent asli
+                continue;
+            }
+
+            // Baris tabel Markdown
+            if (!empty($trimmed) && str_starts_with($trimmed, '|') && str_ends_with($trimmed, '|')) {
+                $close_list(); $flush_quote();
                 $table_buffer[] = $trimmed;
                 continue;
             }
-
-            // Jika baris bukan bagian dari tabel, flush buffer tabel yang ada
             $flush_table();
 
-            if (empty($trimmed)) {
-                if ($in_list) {
-                    $html .= "</ul>\n";
-                    $in_list = false;
-                }
+            // Blockquote (> ...), termasuk nested '>>' dan lanjutan tanpa '>'
+            if (preg_match('/^>\s?(.*)$/', $line, $m)) {
+                $close_list();
+                $quote_buffer[] = $m[1];
+                continue;
+            }
+            $flush_quote();
+
+            if ($trimmed === '') {
+                $close_list();
                 continue;
             }
 
-            // Bersihkan garis mendatar (---, ***, ___, <hr>)
+            // Garis mendatar
             if (preg_match('/^[-*_]{3,}$/', $trimmed) || preg_match('/^<hr\s*\/?>$/i', $trimmed)) {
-                if ($in_list) {
-                    $html .= "</ul>\n";
-                    $in_list = false;
-                }
+                $close_list();
                 continue;
             }
 
             // Headings
             if (preg_match('/^(#{1,6})\s+(.*)$/', $trimmed, $m)) {
-                if ($in_list) {
-                    $html .= "</ul>\n";
-                    $in_list = false;
-                }
+                $close_list();
                 $level = strlen($m[1]);
-                $heading_text = self::format_inline_markdown($m[2]);
-                $html .= "<h{$level}>{$heading_text}</h{$level}>\n";
+                $html .= "<h{$level}>" . self::format_inline_markdown($m[2]) . "</h{$level}>\n";
                 continue;
             }
 
-            // Bullet Lists
-            if (preg_match('/^[-*+]\s+(.*)$/', $trimmed, $m)) {
-                if (!$in_list) {
-                    $html .= "<ul>\n";
-                    $in_list = true;
+            // List: bullet (-, *, +) atau ordered (1., 2.) dengan indentasi nested.
+            if (preg_match('/^(\s*)([-*+]|\d+[.)])\s+(.*)$/', $line, $m)) {
+                $indent = strlen($m[1]);
+                $marker = $m[2];
+                $wanted = ctype_digit($marker[0]) ? 'ol' : 'ul';
+
+                if (empty($list_stack)) {
+                    $html .= "<{$wanted}>\n";
+                    $list_stack[] = ['tag' => $wanted, 'indent' => $indent];
+                } elseif ($indent < $last_item_indent) {
+                    // Kembali ke level induk: tutup hanya level yang lebih dalam.
+                    while (count($list_stack) > 1 && end($list_stack)['indent'] > $indent) {
+                        $tag = array_pop($list_stack)['tag'];
+                        $html .= "</{$tag}>\n";
+                    }
+                    $top = end($list_stack);
+                    if ($top['tag'] !== $wanted) {
+                        $html .= "</{$top['tag']}>\n<{$wanted}>\n";
+                        array_pop($list_stack);
+                        $list_stack[] = ['tag' => $wanted, 'indent' => $indent];
+                    }
+                } elseif ($indent > $last_item_indent) {
+                    // Anak dari item sebelumnya.
+                    $html .= "<{$wanted}>\n";
+                    $list_stack[] = ['tag' => $wanted, 'indent' => $indent];
+                } else {
+                    // Level sama: ganti tag jika jenis list berubah.
+                    $top = end($list_stack);
+                    if ($top['tag'] !== $wanted) {
+                        $html .= "</{$top['tag']}>\n<{$wanted}>\n";
+                        array_pop($list_stack);
+                        $list_stack[] = ['tag' => $wanted, 'indent' => $indent];
+                    }
                 }
-                $item_text = self::format_inline_markdown($m[1]);
-                $html .= "<li>{$item_text}</li>\n";
+
+                $open_list = $wanted;
+                $last_item_indent = $indent;
+                $html .= '<li>' . self::format_inline_markdown($m[3]) . "</li>\n";
                 continue;
             }
+            $close_list();
 
-            if ($in_list) {
-                $html .= "</ul>\n";
-                $in_list = false;
-            }
-
+            // Image Markdown ![alt](url) — lebih spesifik dari link, diproses di inline.
             // Paragraph
             $para_text = self::format_inline_markdown($trimmed);
             if ($para_text === '---' || $para_text === '***' || $para_text === '___') {
@@ -1025,10 +1088,12 @@ Format Output WAJIB JSON murni:
             $html .= "<p>{$para_text}</p>\n";
         }
 
+        $flush_quote();
         $flush_table();
+        $close_list();
 
-        if ($in_list) {
-            $html .= "</ul>\n";
+        if ($in_code) {
+            $html .= '<pre><code>' . esc_html(implode("\n", $code_buffer)) . "</code></pre>\n";
         }
 
         return $html;
@@ -1123,23 +1188,43 @@ Format Output WAJIB JSON murni:
     }
 
     private static function format_inline_markdown($text) {
+        // Lindani kode inline `...` dari pemrosesan bold/link.
+        $code_placeholders = [];
+        $text = preg_replace_callback('/`([^`]+)`/', function ($m) use (&$code_placeholders) {
+            $key = 'APCAICODE' . count($code_placeholders) . 'END';
+            $code_placeholders[$key] = '<code>' . esc_html($m[1]) . '</code>';
+            return $key;
+        }, $text);
+
         $text = preg_replace('/\*\*(.*?)\*\*/', '<strong>$1</strong>', $text);
         $text = preg_replace('/\*([^\*]+)\*/', '<em>$1</em>', $text);
 
-        // Render Markdown Links [text](url) - bedakan internal link vs external link
         $home_host = wp_parse_url(home_url(), PHP_URL_HOST);
-        $text = preg_replace_callback('/\[(.*?)\]\((.*?)\)/', function ($m) use ($home_host) {
-            $anchor   = $m[1];
+
+        // 1. Gambar ![alt](url) — diproses SEBELUM link agar tidak render sebagai <a>.
+        $text = preg_replace_callback('/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/', function ($m) use ($home_host) {
+            $alt = esc_attr($m[1]);
+            $url = esc_url($m[2]);
+            $title = !empty($m[3]) ? ' title="' . esc_attr($m[3]) . '"' : '';
+            return '<img src="' . $url . '" alt="' . $alt . '"' . $title . ' loading="lazy" style="max-width:100%;height:auto;">';
+        }, $text);
+
+        // 2. Link [text](url) — anchor WAJIB di-escape (v1.6.2: stored XSSvia anchor).
+        $text = preg_replace_callback('/\[([^\]]*)\]\(([^)\s]+)\)/', function ($m) use ($home_host) {
+            $anchor   = esc_html($m[1]);
             $url      = esc_url($m[2]);
             $url_host = wp_parse_url($url, PHP_URL_HOST);
 
-            // Jika internal link (ke host domain sendiri atau link relatif), jangan pakai target="_blank"
             if (empty($url_host) || $url_host === $home_host) {
                 return '<a href="' . $url . '">' . $anchor . '</a>';
             }
-            // External link (seperti WhatsApp, link luar) gunakan target="_blank" rel="noopener noreferrer"
             return '<a href="' . $url . '" target="_blank" rel="noopener noreferrer">' . $anchor . '</a>';
         }, $text);
+
+        // Kembalikan kode inline yang dilindani.
+        if (!empty($code_placeholders)) {
+            $text = str_replace(array_keys($code_placeholders), array_values($code_placeholders), $text);
+        }
 
         return $text;
     }
@@ -1221,10 +1306,13 @@ Format Output WAJIB JSON murni:
             return new WP_Error('insert_failed', 'Gagal membuat post di WordPress.');
         }
 
-        // Terapkan Jeda Alami Acak 15-45 Menit untuk post_modified (Simulasi Organik Freshness)
+        // v1.6.2: dulu post_modified sengaja dimaju 15-45 menit ("simulasi organik"),
+        // sehingga artikel tampak diubah di masa depan. Sekarang revisi ditempatkan
+        // 1-5 menit SEBELUM waktu sekarang dan tidak pernah melebihi post_date + jeda wajar.
         $now_ts = current_time('timestamp');
-        $organic_jitter = rand(15 * 60, 45 * 60); // 15 hingga 45 menit
-        $organic_mod_ts = $now_ts + $organic_jitter;
+        $post_date_ts = isset($postarr['post_date']) ? strtotime($postarr['post_date']) : $now_ts;
+        $organic_jitter = rand(1 * 60, 5 * 60); // 1-5 menit setelah terbit
+        $organic_mod_ts = min($now_ts, $post_date_ts + $organic_jitter);
         $formatted_mod = date_i18n('Y-m-d H:i:s', $organic_mod_ts);
         $formatted_mod_gmt = gmdate('Y-m-d H:i:s', $organic_mod_ts);
 
