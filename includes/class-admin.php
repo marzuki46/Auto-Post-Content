@@ -313,6 +313,17 @@ class APCAI_Admin {
             $current['ai_provider'] = in_array($provider_val, ['gemini', 'ninerouter', 'hybrid'], true) ? $provider_val : 'ninerouter';
         }
 
+        // Timeout request AI (detik): 15-180, default 60.
+        if (isset($input['ai_request_timeout'])) {
+            $current['ai_request_timeout'] = max(15, min(180, absint($input['ai_request_timeout'])));
+        }
+
+        // User baru saja menyimpan kredensial/model: beri kesempatan coba lagi
+        // dengan menghapus penanda error permanen provider.
+        if (class_exists('APCAI_AI_Client')) {
+            APCAI_AI_Client::clear_permanent_error();
+        }
+
         // HANYA update boolean keys jika kuncinya dikirim oleh form yang bersangkutan
         $boolean_keys = ['schedule_enabled', 'auto_research_topics', 'auto_thumbnail', 'enable_internal_links', 'enable_instant_indexing', 'enable_cognitive_engine', 'enable_auto_tags'];
         foreach ($boolean_keys as $b_key) {

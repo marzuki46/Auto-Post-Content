@@ -155,6 +155,17 @@ class APCAI_Scheduler {
         }
 
         if (empty($slots)) {
+            // v1.6.1: dulu plugin diam total tanpa log kalau sync_schedule() dipanggil
+            // setelah semua jam aktif terlewat (mis. pergantian bulan/hari). Sekarang
+            // catat alasannya sekali per hari agar terlihat di tabel log.
+            $notice_key = 'apcai_empty_slots_notice_' . $today_date;
+            if (!get_transient($notice_key)) {
+                APCAI_DB::log('scheduled_post', 'skipped', 'Tidak ada slot tersisa hari ini (jam aktif sudah terlewat). Jadwal dibuat ulang otomatis besok pagi. Jika ini terjadi terus-menerus, periksa timezone WP dan jadwal cron server.', [
+                    'reason' => 'empty_slots_after_sync',
+                    'date'   => $today_date,
+                ]);
+                set_transient($notice_key, 1, 12 * HOUR_IN_SECONDS);
+            }
             return;
         }
 
@@ -188,8 +199,87 @@ class APCAI_Scheduler {
             return;
         }
 
+        // Slot yang baru jatuh tempo dipindah ke antrean retry, bukan dihapus.
+        // Jika eksekusi gagal, slot dikembalikan dengan next_retry_at (maks 3x).
+        $retry_queue = get_option('apcai_post_retry_queue', []);
+        if (!is_array($retry_queue)) {
+            $retry_queue = [];
+        }
+        foreach ($due_slots as $ts) {
+            // Hindari duplikat jika tick berikutnya masih membawa timestamp yang sama.
+            $exists = false;
+            foreach ($retry_queue as $queued) {
+                if ((int) ($queued['ts'] ?? 0) === (int) $ts) {
+                    $exists = true;
+                    break;
+                }
+            }
+            if (!$exists) {
+                $retry_queue[] = ['ts' => $ts, 'attempt' => 0, 'next_retry_at' => 0];
+            }
+        }
         update_option('apcai_scheduled_slots_today', $remaining_slots);
-        self::execute_one_post_job();
+        update_option('apcai_post_retry_queue', $retry_queue);
+
+        // Proses maksimal 1 job per tick (termasuk dari antrean retry).
+        $job = self::claim_retry_job($now);
+        $ok = self::execute_one_post_job();
+        self::finish_retry_job($job, $ok, $now);
+    }
+
+    /** Ambil 1 job retry yang sudah jatuh tempo, tandai in_progress agar tidak diproses dua kali. */
+    private static function claim_retry_job($now) {
+        $queue = get_option('apcai_post_retry_queue', []);
+        if (!is_array($queue) || empty($queue)) {
+            return null;
+        }
+        foreach ($queue as $i => $job) {
+            if (!empty($job['in_progress'])) {
+                // Watchdog: proses yang mati sebelum finish tidak boleh mengunci job selamanya.
+                if (!empty($job['in_progress_at']) && ($now - (int) $job['in_progress_at']) < 20 * MINUTE_IN_SECONDS) {
+                    continue;
+                }
+            }
+            $ready = (int) ($job['next_retry_at'] ?? $job['ts'] ?? 0);
+            if ($ready <= $now) {
+                $queue[$i]['in_progress']    = 1;
+                $queue[$i]['in_progress_at'] = $now;
+                update_option('apcai_post_retry_queue', $queue, false);
+                return $i;
+            }
+        }
+        return null;
+    }
+
+    /** Simpan hasil eksekusi job retry: sukses = hapus, gagal = jadwalkan ulang atau hentikan. */
+    private static function finish_retry_job($index, $ok, $now) {
+        if ($index === null) {
+            return;
+        }
+        $queue = get_option('apcai_post_retry_queue', []);
+        if (!is_array($queue) || !isset($queue[$index])) {
+            return;
+        }
+        if ($ok) {
+            unset($queue[$index]);
+            update_option('apcai_post_retry_queue', array_values($queue), false);
+            return;
+        }
+        $attempt = (int) ($queue[$index]['attempt'] ?? 0) + 1;
+        if ($attempt >= 3) {
+            APCAI_DB::log('scheduled_post', 'skipped', 'Slot posting dihentikan setelah 3 kali gagal. Perbaiki koneksi AI/model lalu jalankan Generate Sekarang atau tunggu jadwal besok.', [
+                'reason'  => 'max_retries_reached',
+                'attempt' => $attempt,
+            ]);
+            unset($queue[$index]);
+            update_option('apcai_post_retry_queue', array_values($queue), false);
+            return;
+        }
+        $queue[$index]['attempt']        = $attempt;
+        $queue[$index]['in_progress']    = 0;
+        unset($queue[$index]['in_progress_at']);
+        $queue[$index]['next_retry_at']  = $now + (5 * MINUTE_IN_SECONDS * $attempt); // backoff 5, 10 menit
+        update_option('apcai_post_retry_queue', $queue, false);
     }
 
     /**
@@ -207,7 +297,7 @@ class APCAI_Scheduler {
         if (!add_option($lock_key, time(), '', 'no')) {
             $locked_at = (int) get_option($lock_key, 0);
             if ($locked_at > 0 && (time() - $locked_at) < 20 * MINUTE_IN_SECONDS) {
-                return; // masih ada proses lain yang mengerjakan job ini
+                return false; // masih ada proses lain yang mengerjakan job ini
             }
             update_option($lock_key, time(), false); // lock basi, ambil alih
         }
@@ -285,13 +375,10 @@ class APCAI_Scheduler {
         }
 
         if (!$topic) {
-            $wpdb->insert($table_logs, [
-                'action_type' => 'scheduled_post',
-                'status'      => 'failed',
-                'message'     => 'Bank topik kosong dan AI gagal meng-generate topik inisiatif mandiri.',
-                'created_at'  => current_time('mysql'),
+            APCAI_DB::log('scheduled_post', 'failed', 'Bank topik kosong dan AI gagal meng-generate topik inisiatif mandiri.', [
+                'reason' => 'no_topic',
             ]);
-            return;
+            return false;
         }
 
         // Tandai sementara sebagai processing
@@ -310,13 +397,12 @@ class APCAI_Scheduler {
         if (is_wp_error($primary_res)) {
             // Kembalikan status topik ke idea agar tidak hangus
             $wpdb->update($table_topics, ['status' => 'idea', 'updated_at' => current_time('mysql')], ['id' => $topic->id]);
-            $wpdb->insert($table_logs, [
-                'action_type' => 'scheduled_post',
-                'status'      => 'failed',
-                'message'     => 'Gagal generate primary content: ' . $primary_res->get_error_message(),
-                'created_at'  => current_time('mysql'),
+            APCAI_DB::log('scheduled_post', 'failed', 'Gagal generate primary content: ' . $primary_res->get_error_message(), [
+                'reason'     => 'primary_content_failed',
+                'error_code' => $primary_res->get_error_code(),
+                'topic_id'   => $topic->id,
             ]);
-            return;
+            return false;
         }
 
         // 4. Simpan Primary Post
@@ -324,13 +410,12 @@ class APCAI_Scheduler {
 
         if (is_wp_error($post_id_primary)) {
             $wpdb->update($table_topics, ['status' => 'idea', 'updated_at' => current_time('mysql')], ['id' => $topic->id]);
-            $wpdb->insert($table_logs, [
-                'action_type' => 'scheduled_post',
-                'status'      => 'failed',
-                'message'     => 'Gagal simpan primary post: ' . $post_id_primary->get_error_message(),
-                'created_at'  => current_time('mysql'),
+            APCAI_DB::log('scheduled_post', 'failed', 'Gagal simpan primary post: ' . $post_id_primary->get_error_message(), [
+                'reason'     => 'save_post_failed',
+                'error_code' => $post_id_primary->get_error_code(),
+                'topic_id'   => $topic->id,
             ]);
-            return;
+            return false;
         }
 
         // Sukses tersimpan: tandai used
@@ -409,5 +494,7 @@ class APCAI_Scheduler {
                 APCAI_Tag_Manager::cron_step_tag_generator();
             }
         }
+
+        return true;
     }
 }

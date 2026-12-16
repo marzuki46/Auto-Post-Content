@@ -110,6 +110,35 @@ if (!in_array($ai_provider, ['gemini', 'ninerouter', 'hybrid'], true)) {
                 </div>
             </div>
 
+            <?php
+            $permanent_errors = class_exists('APCAI_AI_Client') ? APCAI_AI_Client::get_permanent_errors() : [];
+            if (!empty($permanent_errors)):
+                foreach ($permanent_errors as $pid => $err_info):
+                    $pid_label = ($pid === 'gemini') ? 'Google Gemini Direct' : '9Router';
+                    ?>
+                    <div style="margin-top:12px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:10px 14px;line-height:1.6;font-size:13px;">
+                        <strong>⛔ <?php echo esc_html($pid_label); ?> dinonaktifkan sementara (error permanen):</strong>
+                        <?php echo esc_html($err_info['message'] ?? ''); ?>
+                        <br>Ganti model/key di atas lalu klik <strong>Simpan Pengaturan</strong> untuk mencoba lagi. Provider lain tetap dipakai otomatis.
+                    </div>
+                <?php endforeach;
+            endif;
+            ?>
+
+            <div style="display:grid;grid-template-columns: 1fr 1fr;gap:20px;margin-top:16px;">
+                <div class="apcai-form-group" style="margin:0;">
+                    <label>Timeout Request AI (detik)</label>
+                    <input type="number" name="ai_request_timeout" class="apcai-input" min="15" max="180" value="<?php echo esc_attr((int) ($settings['ai_request_timeout'] ?? 60)); ?>">
+                    <div class="apcai-help">Default 60 detik. Dulu 180 detik menyebabkan cron macet hingga 6 menit saat dua provider gagal.</div>
+                </div>
+                <div class="apcai-form-group" style="margin:0;">
+                    <label>Status Failover Saat Ini</label>
+                    <div class="apcai-help" style="margin-top:6px;">
+                        Transient cooldown: 15 menit untuk error 503/timeout. Error 401/403/404 (model/key rusak) tidak di-retry otomatis — akan muncul banner di atas.
+                    </div>
+                </div>
+            </div>
+
             <div style="margin-top:12px;">
                 <button type="button" id="btn-test-api" class="apcai-btn apcai-btn-secondary">
                     🔌 Uji Koneksi API Sekarang

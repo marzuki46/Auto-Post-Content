@@ -10,6 +10,69 @@ class APCAI_Tag_Manager {
      */
     private static $internal_term_update = false;
 
+    const TAG_FAIL_META   = '_apcai_tag_gen_error';     // term meta: jumlah kegagalan beruntun + waktu
+    const TAG_FAIL_LIMIT  = 3;                          // setelah 3 gagal, tag dilewati
+    const TAG_FAIL_TTL    = 86400;                      // 24 jam sebelum dicoba lagi
+
+    /**
+     * Catat hasil generate copywriting ke tabel log (sukses maupun gagal).
+     */
+    private static function log_copywriting($status, $message, array $context = []) {
+        if (class_exists('APCAI_DB')) {
+            APCAI_DB::log('tag_copywriting', $status, $message, $context);
+        }
+    }
+
+    /**
+     * Circuit breaker per tag: setelah N kegagalan beruntun, lewati tag ini
+     * sampai TTL habis. Mencegah tag yang sama dicoba terus setiap 10 menit.
+     */
+    private static function tag_is_cooling_down($tag_id) {
+        $state = get_term_meta($tag_id, self::TAG_FAIL_META, true);
+        if (!is_array($state) || empty($state['count']) || empty($state['last_at'])) {
+            return false;
+        }
+        if ((time() - (int) $state['last_at']) >= self::TAG_FAIL_TTL) {
+            delete_term_meta($tag_id, self::TAG_FAIL_META);
+            return false;
+        }
+        return (int) $state['count'] >= self::TAG_FAIL_LIMIT;
+    }
+
+    private static function tag_record_failure($tag_id) {
+        $state = get_term_meta($tag_id, self::TAG_FAIL_META, true);
+        if (!is_array($state)) {
+            $state = ['count' => 0, 'last_at' => 0];
+        }
+        // Reset hitungan jika gagal terakhir sudah lebih dari TTL.
+        if ((time() - (int) $state['last_at']) >= self::TAG_FAIL_TTL) {
+            $state = ['count' => 0, 'last_at' => 0];
+        }
+        $state['count']   = (int) $state['count'] + 1;
+        $state['last_at'] = time();
+        update_term_meta($tag_id, self::TAG_FAIL_META, $state);
+        return $state;
+    }
+
+    private static function tag_clear_failure($tag_id) {
+        delete_term_meta($tag_id, self::TAG_FAIL_META);
+    }
+
+    /** Link edit/archive untuk pesan log. */
+    private static function tag_log_links($tag_id, $tag_name) {
+        $tag_term = get_term($tag_id, 'post_tag');
+        $tag_url  = ($tag_term && !is_wp_error($tag_term)) ? get_term_link($tag_term) : '';
+        $out = '';
+        if (!empty($tag_url) && !is_wp_error($tag_url)) {
+            $out .= " • <a href='" . esc_url($tag_url) . "' target='_blank' style='color:#2563eb;text-decoration:underline;'>View Tag Archive &rarr;</a>";
+        }
+        $edit_url = get_edit_term_link($tag_id, 'post_tag');
+        if (!empty($edit_url)) {
+            $out .= " • <a href='" . esc_url($edit_url) . "' target='_blank' style='color:#64748b;text-decoration:underline;'>Edit &rarr;</a>";
+        }
+        return $out;
+    }
+
     public static function init() {
         // Frontend Hooks: Tampilkan konten copywriting tag di bawah daftar post
         add_action('loop_end', [__CLASS__, 'render_tag_content_below_posts']);
@@ -661,12 +724,28 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
             wp_send_json_error('Nama tag tidak boleh kosong.');
         }
 
+        if ($tag_id > 0 && self::tag_is_cooling_down($tag_id)) {
+            self::log_copywriting('skipped', "Tag dilewati (circuit breaker): <strong>{$tag_name}</strong> gagal " . self::TAG_FAIL_LIMIT . "x berturut. Perbaiki AI/model lalu tunggu 24 jam atau reset via Edit Tag.", [
+                'reason' => 'circuit_breaker',
+                'tag_id' => $tag_id,
+            ]);
+            wp_send_json_error('Tag sedang dalam cooldown setelah 3 kegagalan berturut. Perbaiki koneksi AI/model terlebih dahulu.');
+        }
+
         $res = self::generate_tag_copywriting($tag_name, $lang, $length, $funnel);
         if (is_wp_error($res)) {
+            $state = $tag_id > 0 ? self::tag_record_failure($tag_id) : null;
+            self::log_copywriting('failed', "Gagal generate copywriting Tag: <strong>{$tag_name}</strong> — " . $res->get_error_message() . self::tag_log_links($tag_id, $tag_name), [
+                'error_code'  => $res->get_error_code(),
+                'attempt'     => $state['count'] ?? 0,
+                'tag_id'      => $tag_id,
+                'next_retry_at' => ($state && $state['count'] >= self::TAG_FAIL_LIMIT) ? gmdate('Y-m-d H:i:s', $state['last_at'] + self::TAG_FAIL_TTL) : '',
+            ]);
             wp_send_json_error($res->get_error_message());
         }
 
         if ($tag_id > 0) {
+            self::tag_clear_failure($tag_id);
             update_term_meta($tag_id, '_apcai_tag_storage_target', $storage);
             update_term_meta($tag_id, '_apcai_tag_lang', $lang);
             update_term_meta($tag_id, '_apcai_tag_length', $length);
@@ -686,6 +765,13 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
             $safe_tag_kw = APCAI_SEO_Helper::resolve_cannibalization($tag_name, 'tag', $tag_id, $lang);
             APCAI_SEO_Helper::set_term_focus_keyword($tag_id, $safe_tag_kw, 'post_tag');
         }
+
+        self::log_copywriting('success', "Generated copywriting for Tag: <strong>{$tag_name}</strong> (" . str_word_count(strip_tags($res)) . " words | Lang: " . strtoupper($lang) . " | Funnel: " . strtoupper($funnel) . " | Target: " . strtoupper($storage) . ")" . self::tag_log_links($tag_id, $tag_name), [
+            'tag_id'   => $tag_id,
+            'lang'     => $lang,
+            'funnel'   => $funnel,
+            'storage'  => $storage,
+        ]);
 
         wp_send_json_success([
             'content'        => $res,
@@ -741,11 +827,27 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
             wp_send_json_error('Tag tidak valid.');
         }
 
+        if (self::tag_is_cooling_down($tag_id)) {
+            self::log_copywriting('skipped', "Tag dilewati (circuit breaker): <strong>{$tag_name}</strong> gagal " . self::TAG_FAIL_LIMIT . "x berturut.", [
+                'reason' => 'circuit_breaker',
+                'tag_id' => $tag_id,
+            ]);
+            wp_send_json_error('Tag sedang dalam cooldown setelah 3 kegagalan berturut.');
+        }
+
         $res = self::generate_tag_copywriting($tag_name, $lang, $length, $funnel);
         if (is_wp_error($res)) {
+            $state = self::tag_record_failure($tag_id);
+            self::log_copywriting('failed', "Gagal generate copywriting Tag: <strong>{$tag_name}</strong> — " . $res->get_error_message() . self::tag_log_links($tag_id, $tag_name), [
+                'error_code'  => $res->get_error_code(),
+                'attempt'     => $state['count'],
+                'tag_id'      => $tag_id,
+                'next_retry_at' => $state['count'] >= self::TAG_FAIL_LIMIT ? gmdate('Y-m-d H:i:s', $state['last_at'] + self::TAG_FAIL_TTL) : '',
+            ]);
             wp_send_json_error($res->get_error_message());
         }
 
+        self::tag_clear_failure($tag_id);
         update_term_meta($tag_id, '_apcai_tag_storage_target', $storage);
         update_term_meta($tag_id, '_apcai_tag_lang', $lang);
         update_term_meta($tag_id, '_apcai_tag_length', $length);
@@ -766,20 +868,12 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
         APCAI_SEO_Helper::set_term_focus_keyword($tag_id, $safe_tag_kw, 'post_tag');
 
         // Catat ke Log dengan Link URL yang bisa diklik
-        global $wpdb;
-        $tag_term = get_term($tag_id, 'post_tag');
-        $tag_url = ($tag_term && !is_wp_error($tag_term)) ? get_term_link($tag_term) : '';
-        $url_link = (!empty($tag_url) && !is_wp_error($tag_url)) ? " • <a href='" . esc_url($tag_url) . "' target='_blank' style='color:#2563eb;text-decoration:underline;'>View Tag Archive &rarr;</a>" : '';
-        $edit_url = get_edit_term_link($tag_id, 'post_tag');
-        $edit_link = !empty($edit_url) ? " • <a href='" . esc_url($edit_url) . "' target='_blank' style='color:#64748b;text-decoration:underline;'>Edit &rarr;</a>" : '';
-
         $word_count = str_word_count(strip_tags($res));
-        $table_logs = APCAI_DB::table_logs();
-        $wpdb->insert($table_logs, [
-            'action_type' => 'tag_copywriting',
-            'status'      => 'success',
-            'message'     => "Generated copywriting for Tag: <strong>{$tag_name}</strong> ({$word_count} words | Lang: " . strtoupper($lang) . " | Funnel: " . strtoupper($funnel) . " | Target: " . strtoupper($storage) . "){$url_link}{$edit_link}",
-            'created_at'  => current_time('mysql'),
+        self::log_copywriting('success', "Generated copywriting for Tag: <strong>{$tag_name}</strong> ({$word_count} words | Lang: " . strtoupper($lang) . " | Funnel: " . strtoupper($funnel) . " | Target: " . strtoupper($storage) . ")" . self::tag_log_links($tag_id, $tag_name), [
+            'tag_id'   => $tag_id,
+            'lang'     => $lang,
+            'funnel'   => $funnel,
+            'storage'  => $storage,
         ]);
 
         wp_send_json_success([
@@ -896,11 +990,27 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
         $funnel  = $settings['tag_default_funnel'] ?? 'mofu';
         $storage = $settings['tag_default_storage_target'] ?? 'both';
 
-        $res = self::generate_tag_copywriting($target['name'], $lang, $length, $funnel);
-        if (is_wp_error($res)) {
+        if (self::tag_is_cooling_down($target['id'])) {
+            self::log_copywriting('skipped', "Auto-Scheduled Tag dilewati (circuit breaker): <strong>{$target['name']}</strong> gagal " . self::TAG_FAIL_LIMIT . "x berturut.", [
+                'reason' => 'circuit_breaker',
+                'tag_id' => $target['id'],
+            ]);
             return false;
         }
 
+        $res = self::generate_tag_copywriting($target['name'], $lang, $length, $funnel);
+        if (is_wp_error($res)) {
+            $state = self::tag_record_failure($target['id']);
+            self::log_copywriting('failed', "Gagal auto-generate Tag: <strong>{$target['name']}</strong> — " . $res->get_error_message() . self::tag_log_links($target['id'], $target['name']), [
+                'error_code'  => $res->get_error_code(),
+                'attempt'     => $state['count'],
+                'tag_id'      => $target['id'],
+                'next_retry_at' => $state['count'] >= self::TAG_FAIL_LIMIT ? gmdate('Y-m-d H:i:s', $state['last_at'] + self::TAG_FAIL_TTL) : '',
+            ]);
+            return false;
+        }
+
+        self::tag_clear_failure($target['id']);
         update_term_meta($target['id'], '_apcai_tag_storage_target', $storage);
         update_term_meta($target['id'], '_apcai_tag_lang', $lang);
         update_term_meta($target['id'], '_apcai_tag_length', $length);
@@ -925,18 +1035,12 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
         update_option('apcai_tag_daily_tracker', $tracker);
 
         // Catat ke Log dengan Link URL yang bisa diklik
-        global $wpdb;
-        $tag_term = get_term($target['id'], 'post_tag');
-        $tag_url = ($tag_term && !is_wp_error($tag_term)) ? get_term_link($tag_term) : '';
-        $url_link = (!empty($tag_url) && !is_wp_error($tag_url)) ? " • <a href='" . esc_url($tag_url) . "' target='_blank' style='color:#2563eb;text-decoration:underline;'>View Tag Archive &rarr;</a>" : '';
-
         $word_count = str_word_count(strip_tags($res));
-        $table_logs = APCAI_DB::table_logs();
-        $wpdb->insert($table_logs, [
-            'action_type' => 'tag_copywriting',
-            'status'      => 'success',
-            'message'     => "Auto-Scheduled Tag copywriting generated: <strong>{$target['name']}</strong> ({$tracker['count']}/{$daily_limit} today | {$word_count} words | Lang: " . strtoupper($lang) . " | Funnel: " . strtoupper($funnel) . " | Target: " . strtoupper($storage) . "){$url_link}",
-            'created_at'  => current_time('mysql'),
+        self::log_copywriting('success', "Auto-Scheduled Tag copywriting generated: <strong>{$target['name']}</strong> ({$tracker['count']}/{$daily_limit} today | {$word_count} words | Lang: " . strtoupper($lang) . " | Funnel: " . strtoupper($funnel) . " | Target: " . strtoupper($storage) . ")" . self::tag_log_links($target['id'], $target['name']), [
+            'tag_id'   => $target['id'],
+            'lang'     => $lang,
+            'funnel'   => $funnel,
+            'storage'  => $storage,
         ]);
 
         return true;
@@ -1021,6 +1125,16 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
         }
 
         if (empty($due_slots)) {
+            // v1.6.1: dulu diam tanpa log kalau sync menghasilkan 0 slot (semua jam terlewat
+            // saat pergantian hari/bulan). Catat sekali per hari agar kasus ini terlihat.
+            $notice_key = 'apcai_empty_tag_slots_notice_' . $today_date;
+            if (!get_transient($notice_key)) {
+                self::log_copywriting('skipped', 'Tidak ada slot tag tersisa hari ini (jam aktif sudah terlewat). Jadwal dibuat ulang otomatis besok pagi.', [
+                    'reason' => 'empty_slots_after_sync',
+                    'date'   => $today_date,
+                ]);
+                set_transient($notice_key, 1, 12 * HOUR_IN_SECONDS);
+            }
             return;
         }
 

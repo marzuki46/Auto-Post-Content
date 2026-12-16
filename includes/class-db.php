@@ -13,6 +13,28 @@ class APCAI_DB {
         return $wpdb->prefix . 'apcai_generation_logs';
     }
 
+    /**
+     * Penulisan log terpusat (v1.6.1).
+     * Previous code hanya menulis log saat sukses, sehingga kegagalan generate tag
+     * tidak pernah terlihat di tabel log. Semua jalur wajib memakai helper ini.
+     *
+     * @param string $action_type  Contoh: tag_copywriting, scheduled_post.
+     * @param string $status       success|failed|skipped.
+     * @param string $message      Pesan siap tampil (boleh mengandung HTML ter-escape).
+     * @param array  $context      Data tambahan (provider, error_code, attempt, next_retry_at).
+     */
+    public static function log($action_type, $status, $message, array $context = []) {
+        global $wpdb;
+        $data = $context ? wp_json_encode($context) : null;
+        return $wpdb->insert(self::table_logs(), [
+            'action_type' => $action_type,
+            'status'      => $status,
+            'message'     => $message,
+            'data'        => $data,
+            'created_at'  => current_time('mysql'),
+        ]);
+    }
+
     public static function table_posts_meta() {
         global $wpdb;
         return $wpdb->prefix . 'apcai_post_relations';
@@ -87,6 +109,34 @@ class APCAI_DB {
         }
 
         update_option('apcai_settings_schema', 2);
+    }
+
+    /**
+     * Migrasi v1.6.1 (schema 3): error handling & resilience.
+     * - Default timeout request AI 60 detik (dulu hardcode 180).
+     * - Bersihkan penanda error permanen lama supaya user bisa mencoba lagi
+     *   setelah mengubah model/key. Tidak menyentuh pilihan provider atau model.
+     */
+    public static function maybe_upgrade_resilience_settings() {
+        $schema = (int) get_option('apcai_settings_schema', 0);
+        if ($schema >= 3) {
+            return;
+        }
+
+        $settings = get_option('apcai_settings', []);
+        if (is_array($settings)) {
+            if (!isset($settings['ai_request_timeout'])) {
+                $settings['ai_request_timeout'] = 60;
+                update_option('apcai_settings', $settings);
+            }
+        }
+
+        // Hapus flag error permanen dari sesi sebelumnya; diagnose ulang dengan kredensial/model baru.
+        if (class_exists('APCAI_AI_Client')) {
+            APCAI_AI_Client::clear_permanent_error();
+        }
+
+        update_option('apcai_settings_schema', 3);
     }
 
     public static function install() {
@@ -185,6 +235,7 @@ class APCAI_DB {
                 'ninerouter_key'      => '',
                 'model_writer'        => 'openai/gpt-4o',
                 'model_planner'       => 'openai/gpt-4o-mini',
+                'ai_request_timeout'  => 60,
                 'enable_auto_tags'    => '0',
                 'lang_mode'           => 'dual',
                 'default_lang'        => 'id',

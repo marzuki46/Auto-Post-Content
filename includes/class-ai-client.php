@@ -4,6 +4,60 @@ defined('ABSPATH') || exit;
 class APCAI_AI_Client {
 
     const HYBRID_FAILOVER_TTL = 900; // Detik (15 menit) cooldown provider yang gagal sebelum dicoba lebih dulu lagi
+    const DEFAULT_TIMEOUT = 60;      // Detik. 180 detik terlalu lama untuk cron (2 provider = 6 menit).
+    const PERMANENT_OPTION = 'apcai_ai_permanent_error'; // option array: provider => detail error permanen
+
+    /**
+     * Klasifikasi kegagalanprovider.
+     * - permanent: kredensial/model salah (401/403/404/model not found). Tidak ada gunanya di-retry
+     *   berulang tiap 15 menit; butuh intervensi user lewat halaman Settings.
+     * - transient: 429/5xx/timeout. Masuk cooldown HYBRID_FAILOVER_TTL lalu dicoba lagi.
+     */
+    public static function classify_error($error_code, $message = '') {
+        $permanent_codes = [400, 401, 402, 403, 404, 422];
+        if (in_array((int) $error_code, $permanent_codes, true)) {
+            return 'permanent';
+        }
+        $msg = strtolower((string) $message);
+        foreach (['invalid api key', 'incorrect api key', 'unauthorized', 'forbidden', 'not found', 'does not exist', 'model not found', 'invalid model'] as $needle) {
+            if (str_contains($msg, $needle)) {
+                return 'permanent';
+            }
+        }
+        return 'transient';
+    }
+
+    /** Tandai provider mengalami error permanen (model/key rusak). */
+    public static function mark_permanent_error($provider, $detail) {
+        $all = get_option(self::PERMANENT_OPTION, []);
+        if (!is_array($all)) {
+            $all = [];
+        }
+        $all[$provider] = [
+            'message' => substr((string) $detail, 0, 500),
+            'at'      => current_time('mysql'),
+        ];
+        update_option(self::PERMANENT_OPTION, $all, false);
+    }
+
+    /** Hapus tanda error permanen setelah user memperbaiki kredensial/model. */
+    public static function clear_permanent_error($provider = '') {
+        if ($provider === '') {
+            delete_option(self::PERMANENT_OPTION);
+            return;
+        }
+        $all = get_option(self::PERMANENT_OPTION, []);
+        if (is_array($all) && isset($all[$provider])) {
+            unset($all[$provider]);
+            update_option(self::PERMANENT_OPTION, $all, false);
+        }
+    }
+
+    /** Ambil daftar error permanen (untuk banner di Settings). */
+    public static function get_permanent_errors() {
+        $all = get_option(self::PERMANENT_OPTION, []);
+        return is_array($all) ? $all : [];
+    }
 
     /**
      * Resolve konfigurasi satu provider (endpoint, API key, model) berdasarkan role.
@@ -78,12 +132,15 @@ class APCAI_AI_Client {
      */
     private static function get_hybrid_order() {
         $order = ['ninerouter', 'gemini'];
+        $permanent = self::get_permanent_errors();
         $down  = [];
         foreach ($order as $pid) {
-            $down[$pid] = (bool) get_transient('apcai_ai_down_' . $pid);
+            // Provider dengan error permanen (model/key 401/403/404) dilewati total.
+            // Tidak ada gunanya dicoba tiap 15 menit — butuh ganti model/key di Settings.
+            $down[$pid] = isset($permanent[$pid]) ? 2 : ((int) (bool) get_transient('apcai_ai_down_' . $pid));
         }
         usort($order, static function ($a, $b) use ($down) {
-            return (int) $down[$a] <=> (int) $down[$b];
+            return $down[$a] <=> $down[$b];
         });
         return $order;
     }
@@ -107,11 +164,13 @@ class APCAI_AI_Client {
         }
 
         $provider_name = $config['label'];
+        $settings      = get_option('apcai_settings', []);
+        $timeout       = max(15, min(180, (int) ($settings['ai_request_timeout'] ?? self::DEFAULT_TIMEOUT)));
 
         $response = wp_remote_post($config['endpoint'], [
             'headers'     => $headers,
             'body'        => wp_json_encode($body),
-            'timeout'     => 180,
+            'timeout'     => $timeout,
             'data_format' => 'body',
         ]);
 
@@ -125,14 +184,25 @@ class APCAI_AI_Client {
         if ($code < 200 || $code >= 300) {
             $err_data = json_decode($raw_body, true);
             $detail = '';
+            $inner_code = 0;
             if (isset($err_data['error']['message'])) {
                 $detail = $err_data['error']['message'];
+                $inner_code = (int) ($err_data['error']['code'] ?? 0);
             } elseif (isset($err_data['message'])) {
                 $detail = $err_data['message'];
+                $inner_code = (int) ($err_data['code'] ?? 0);
             } else {
                 $detail = substr($raw_body, 0, 300);
             }
-            return new WP_Error('api_http_error', "API Error (HTTP $code) dari {$provider_name}: $detail");
+
+            // 9Router sering membalas HTTP 503 dengan body berisi [404] NOT_FOUND dari upstream.
+            // Itu error permanen (model tidak tersedia), bukan beban sesaat — deteksi dari body.
+            $combined = $detail . ' ' . $raw_body;
+            $kind = self::classify_error($inner_code ?: $code, $combined);
+            $err = new WP_Error('api_http_error', "API Error (HTTP $code) dari {$provider_name}: $detail");
+            $err->apcai_kind = $kind;
+            $err->apcai_code = $inner_code ?: $code;
+            return $err;
         }
 
         // Dukungan respons Server-Sent Events (SSE chunk data: { ... } atau \r\n)
@@ -193,6 +263,7 @@ class APCAI_AI_Client {
 
         if ($ai_provider === 'hybrid') {
             $errors = [];
+            $permanent = self::get_permanent_errors();
             foreach (self::get_hybrid_order() as $pid) {
                 $config = self::resolve_provider_config($pid, $settings, $role, $model);
                 if (is_wp_error($config)) {
@@ -200,16 +271,29 @@ class APCAI_AI_Client {
                     continue;
                 }
 
+                // Provider dengan error permanen (model/key rusak) tidak dicoba sama sekali.
+                if (isset($permanent[$pid])) {
+                    $errors[] = $config['label'] . ': DINONAKTIFKAN (error permanen — ' . $permanent[$pid]['message'] . ')';
+                    continue;
+                }
+
                 $result = self::provider_request($config, $messages, $temperature);
                 if (!is_wp_error($result)) {
                     delete_transient('apcai_ai_down_' . $pid);
+                    self::clear_permanent_error($pid);
                     return $result;
                 }
 
-                // Tandai provider ini sedang gagal (token habis/limit/error) agar panggilan berikutnya
-                // langsung memakai provider satunya lebih dulu. Setelah TTL habis, provider ini dicoba lagi.
-                set_transient('apcai_ai_down_' . $pid, $result->get_error_message(), self::HYBRID_FAILOVER_TTL);
-                $errors[] = $config['label'] . ': ' . $result->get_error_message();
+                $kind = $result->apcai_kind ?? self::classify_error(0, $result->get_error_message());
+                if ($kind === 'permanent') {
+                    // Jangan di-retry tiap 15 menit. Simpan permanen sampai user ganti model/key.
+                    self::mark_permanent_error($pid, $result->get_error_message());
+                    $errors[] = $config['label'] . ': ERROR PERMANEN — ' . $result->get_error_message();
+                } else {
+                    // Transient (503/429/timeout): cooldown 900 detik lalu dicoba lagi.
+                    set_transient('apcai_ai_down_' . $pid, $result->get_error_message(), self::HYBRID_FAILOVER_TTL);
+                    $errors[] = $config['label'] . ': ' . $result->get_error_message();
+                }
             }
 
             return new WP_Error('all_ai_providers_failed', 'Semua provider AI gagal. ' . implode(' | ', $errors));
@@ -221,7 +305,16 @@ class APCAI_AI_Client {
             return $config;
         }
 
-        return self::provider_request($config, $messages, $temperature);
+        $result = self::provider_request($config, $messages, $temperature);
+        if (is_wp_error($result)) {
+            $kind = $result->apcai_kind ?? self::classify_error(0, $result->get_error_message());
+            if ($kind === 'permanent') {
+                self::mark_permanent_error($pid, $result->get_error_message());
+            }
+        } else {
+            self::clear_permanent_error($pid);
+        }
+        return $result;
     }
 
     public static function extract_ideas($raw): array {
