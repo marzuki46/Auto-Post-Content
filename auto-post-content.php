@@ -3,7 +3,7 @@
  * Plugin Name: Auto Post Content AI & Topic Generator
  * Plugin URI: https://trimarzuki.my.id/
  * Description: Enterprise WordPress AI automation engine for intelligent topic research, in-depth multi-funnel SEO articles (ID & EN), direct Google Gemini & 9Router/OpenAI API integration, entity-based topical authority, custom WhatsApp & affiliate CTA anchors, and resilient background scheduling.
- * Version: 1.6.6
+ * Version: 1.6.7
  * Author: Marzuki
  * Author URI: https://trimarzuki.my.id/
  * Text Domain: auto-post-content
@@ -26,13 +26,14 @@ if (version_compare(PHP_VERSION, '8.3.0', '<')) {
     return;
 }
 
-define('APCAI_VERSION', '1.6.6');
+define('APCAI_VERSION', '1.6.7');
 define('APCAI_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('APCAI_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('APCAI_PLUGIN_FILE', __FILE__);
 
 require_once APCAI_PLUGIN_DIR . 'includes/class-i18n.php';
 require_once APCAI_PLUGIN_DIR . 'includes/class-db.php';
+require_once APCAI_PLUGIN_DIR . 'includes/class-brand.php';
 require_once APCAI_PLUGIN_DIR . 'includes/class-seo-helper.php';
 require_once APCAI_PLUGIN_DIR . 'includes/class-ai-client.php';
 require_once APCAI_PLUGIN_DIR . 'includes/class-image-manager.php';
@@ -56,6 +57,7 @@ add_action('plugins_loaded', function () {
     APCAI_DB::maybe_upgrade_model_fallback_settings();
     APCAI_DB::maybe_upgrade_adaptive_model_settings();
     APCAI_DB::maybe_upgrade_keyword_coverage_settings();
+    APCAI_DB::maybe_upgrade_brand_aliases_settings();
     APCAI_Scheduler::init();
     APCAI_Updater::init();
     APCAI_Indexer::init();

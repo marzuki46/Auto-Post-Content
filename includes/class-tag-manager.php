@@ -594,7 +594,14 @@ class APCAI_Tag_Manager {
             $existing_posts_note = "\nDAFTAR ARTIKEL YANG SUDAH TERBIT DI BAWAH TAG INI:\n- " . implode("\n- ", $related_titles) . "\n(Catatan: Dilarang mengulang isi artikel di atas secara verbatim! Konten tag harus menjadi direktori agregator payung tingkat tinggi / Topic Cluster).\n";
         }
 
-        $system_prompt = "Anda adalah Senior Content Strategist & Copywriter profesional untuk {$site_name}.
+        $alias_block = class_exists('APCAI_Brand')
+            ? APCAI_Brand::prompt_block($site_name, strlen($tag_name) * 3 + 5)
+            : '';
+        $anchor_name = class_exists('APCAI_Brand')
+            ? (APCAI_Brand::pick_anchor(strlen($tag_name) * 7 + 3) ?: $site_name)
+            : $site_name;
+
+        $system_prompt = "{$alias_block}Anda adalah Senior Content Strategist & Copywriter profesional untuk {$site_name}.
 Tugas Anda menyusun COPYWRITING KHUSUS HALAMAN ARSIP TAG (Tag Archive Page) untuk topik: \"{$tag_name}\".
 Bahasa Output: {$lang_desc}.
 Target Panjang: {$word_range}.
@@ -625,7 +632,7 @@ ATURAN STRUKTUR & SEO HEADING PALING KETAT:
    - Dilarang membuat sub-heading klise 'Kesimpulan' atau 'Penutup'. Gunakan sub-heading aksi nyata (Langkah Praktis / Nasihat Ahli).
    - Dilarang menggunakan garis pemisah mendatar (---, ***, ___).
 7. INTERNAL LINK & CALL TO ACTION:
-   Sertakan link kontekstual ke Brand Resmi [{$site_name}]({$site_url}) dengan ajakan aksi (Call To Action) yang elegan di akhir tulisan.
+   Sertakan link kontekstual ke Brand Resmi [{$anchor_name}]({$site_url}) dengan ajakan aksi (Call To Action) yang elegan di akhir tulisan (anchor boleh memakai alias yang diinstruksikan).
 {$lang_strict_rule}
 
 Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragraf terpisah dua baris baru, bullet points, dan tabel tanpa bungkus code block ```.";

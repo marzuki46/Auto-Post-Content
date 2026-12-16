@@ -330,10 +330,18 @@ Balas HANYA dengan JSON array valid tanpa teks pengantar:
         $target_landing_url = "";
         $chosen_anchor = "";
 
-        // 1. WAJIB LINK KE HOMEPAGE DENGAN NAMA BRAND (UNTUK SEMUA FUNNEL)
+        // 1. WAJIB LINK KE HOMEPAGE (UNTUK SEMUA FUNNEL)
+        // v1.6.7: anchor boleh memakai alias brand agar variasi lebih alami.
+        $anchor_name = $site_name;
+        if (class_exists('APCAI_Brand')) {
+            $picked = APCAI_Brand::pick_anchor((int) ($category_id ?? 0) * 13 + strlen($current_funnel));
+            if ($picked !== '') {
+                $anchor_name = $picked;
+            }
+        }
         $context_instruction .= "PENTING - WAJIB LINK KE HOMEPAGE (SEMUA FUNNEL):\n" .
-            "- Anda WAJIB menyisipkan minimal 1 link ke Halaman Utama (Homepage) situs kami menggunakan anchor text nama brand kami: [{$site_name}]({$home_url})\n" .
-            "- Letakkan link ini secara natural di paragraf awal atau saat memperkenalkan entitas/layanan brand {$site_name}.\n\n";
+            "- Anda WAJIB menyisipkan minimal 1 link ke Halaman Utama (Homepage) situs kami menggunakan anchor text: [{$anchor_name}]({$home_url})\n" .
+            "- Letakkan link ini secara natural di paragraf awal atau saat memperkenalkan entitas/layanan brand (boleh memakai alias yang telah diinstruksikan).\n\n";
 
         // 2. ATURAN HIERARKI SILO FUNNEL
         if ($current_funnel === 'tofu') {
@@ -631,6 +639,10 @@ Balas HANYA dengan JSON array valid tanpa teks pengantar:
             }
         }
 
+        $brand_alias_block = class_exists('APCAI_Brand')
+            ? APCAI_Brand::prompt_block($site_name, (int) ($topic_id ?? 0) * 7 + (int) ($category_id ?? 0))
+            : '';
+
         $brand_profile_prompt = "PROFIL IDENTITAS BRAND & PENULIS:
 - Nama Brand / Bisnis: {$site_name}
 - Niche Utama: {$niche}
@@ -639,7 +651,8 @@ Balas HANYA dengan JSON array valid tanpa teks pengantar:
 - Website Resmi: {$site_domain} ({$site_url})
 
 " . (!empty($time_ctx['prompt']) ? "{$time_ctx['prompt']}\n\n" : "") . "
-" . (!empty($mem_ctx['prompt']) ? "{$mem_ctx['prompt']}\n\n" : "");
+" . (!empty($mem_ctx['prompt']) ? "{$mem_ctx['prompt']}\n\n" : "") . "
+" . (!empty($brand_alias_block) ? "{$brand_alias_block}\n" : "");
 
         // Cek Bahan Pembuatan Konten / Basis Data Perusahaan
         $knowledge_data = trim($settings['knowledge_data'] ?? '');
@@ -838,7 +851,8 @@ PANDUAN PENGEMBANGAN KONTEN:
         $site_name = !empty($settings['site_name']) ? $settings['site_name'] : get_bloginfo('name');
         $brand_voice = !empty($settings['brand_voice']) ? $settings['brand_voice'] : '';
 
-        $system_prompt = "You are an elite bilingual SEO Content Strategist and Native English Tech/Business Copywriter representing {$site_name}.
+        $alias_block = class_exists('APCAI_Brand') ? APCAI_Brand::prompt_block($site_name, strlen($id_title) + 11) : '';
+        $system_prompt = "{$alias_block}You are an elite bilingual SEO Content Strategist and Native English Tech/Business Copywriter representing {$site_name}.
 Translate and adapt the user's article into native, engaging, high-ranking ENGLISH content for a global audience while naturally preserving the brand presence of {$site_name}.
 STRICT HUMAN-LIKE & ANTI-AI WRITING GUIDELINES:
 1. Natural Brand Integration: Keep and naturally adapt references to {$site_name} in the content as an authoritative dealership/industry voice.
@@ -900,7 +914,8 @@ CONTENT (MARKDOWN):
         $site_name = !empty($settings['site_name']) ? $settings['site_name'] : get_bloginfo('name');
         $brand_voice = !empty($settings['brand_voice']) ? $settings['brand_voice'] : '';
 
-        $system_prompt = "Anda adalah Pakar Strategi Kandungan SEO & Penulis Salinan (Copywriter) Bahasa Melayu profesional mewakili {$site_name}.
+        $alias_block = class_exists('APCAI_Brand') ? APCAI_Brand::prompt_block($site_name, strlen($source_title) + 23) : '';
+        $system_prompt = "{$alias_block}Anda adalah Pakar Strategi Kandungan SEO & Penulis Salinan (Copywriter) Bahasa Melayu profesional mewakili {$site_name}.
 Tugasan: Terjemahkan dan adaptasikan artikel ke dalam BAHASA MELAYU standard yang lancar, menarik, berwibawa, dan dioptimumkan untuk carian Google (Malaysia/Nusantara) dengan mengekalkan sentuhan penjenamaan {$site_name}.
 
 PANDUAN PENULISAN BAHASA MELAYU (ANTI-AI PATTERN):
@@ -960,7 +975,8 @@ KANDUNGAN (MARKDOWN):
         $site_name = !empty($settings['site_name']) ? $settings['site_name'] : get_bloginfo('name');
         $brand_voice = !empty($settings['brand_voice']) ? $settings['brand_voice'] : '';
 
-        $system_prompt = "Anda adalah Senior Content Strategist & Copywriter Bahasa Indonesia profesional mewakili {$site_name}.
+        $alias_block = class_exists('APCAI_Brand') ? APCAI_Brand::prompt_block($site_name, strlen($source_title) + 37) : '';
+        $system_prompt = "{$alias_block}Anda adalah Senior Content Strategist & Copywriter Bahasa Indonesia profesional mewakili {$site_name}.
 Tugas: Adaptasikan artikel ke dalam BAHASA INDONESIA yang mengalir, lugas, ramah SEO, dan profesional ({$brand_voice}).
 Gunakan kata 'Cara', BUKAN 'Panduan'. Dilarang menggunakan pemisah garis mendatar (---) atau pembuka klise.
 

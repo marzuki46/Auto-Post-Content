@@ -249,8 +249,9 @@ if (!in_array($ai_provider, ['gemini', 'ninerouter', 'hybrid'], true)) {
             <h2><?php echo esc_html(APCAI_I18n::t('3. Konteks Niche & Brand Identity', '3. Niche Context & Brand Identity')); ?></h2>
             <div style="display:grid;grid-template-columns: 1fr 1fr 1fr;gap:20px;">
                 <div class="apcai-form-group">
-                    <label>Nama Situs / Brand</label>
+                    <label>Nama Situs / Brand (Resmi)</label>
                     <input type="text" name="site_name" class="apcai-input" value="<?php echo esc_attr($settings['site_name'] ?? get_bloginfo('name')); ?>">
+                    <div class="apcai-help">Nama kanonik untuk identitas & link resmi.</div>
                 </div>
 
                 <div class="apcai-form-group">
@@ -267,6 +268,15 @@ if (!in_array($ai_provider, ['gemini', 'ninerouter', 'hybrid'], true)) {
             <div class="apcai-form-group">
                 <label>Brand Voice / Nada Bicara Penulisan</label>
                 <input type="text" name="brand_voice" class="apcai-input" value="<?php echo esc_attr($settings['brand_voice'] ?? ''); ?>" placeholder="Contoh: Informatif, ramah, otoritatif, persuasif">
+            </div>
+
+            <!-- v1.6.7: Alias brand untuk variasi penyebutan di konten -->
+            <div class="apcai-form-group" style="margin-top:15px;background:#eff6ff;padding:16px;border-radius:6px;border:1px solid #bfdbfe;">
+                <label style="font-weight:700;color:#1e40af;">🔁 Alias Nama Brand (Variasi Penyebutan Otomatis)</label>
+                <input type="text" name="brand_aliases" class="apcai-input" value="<?php echo esc_attr($settings['brand_aliases'] ?? ''); ?>" placeholder="Contoh: Tokopedia, Tokped, Toko Ijo, Marketplace Hijau">
+                <div class="apcai-help" style="margin-top:6px;line-height:1.6;">
+                    Pisahkan dengan <strong>koma</strong> atau <strong>pipe (|)</strong>. Kosongkan jika hanya ingin memakai nama resmi. AI akan menyebut <strong>1-3 alias secara acak dan alami</strong> per artikel (tidak semua sekaligus), dan boleh memakai alias sebagai anchor link homepage. Format lama <code>{A|B|C}</code> juga tetap diterima.
+                </div>
             </div>
 
             <!-- Form Bahan Pembuatan Konten / Basis Data Perusahaan -->

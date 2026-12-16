@@ -222,6 +222,20 @@ class APCAI_DB {
         update_option('apcai_settings_schema', 6);
     }
 
+    /** v1.6.7: tambah field alias brand (default kosong). Tidak mengubah nama resmi/user. */
+    public static function maybe_upgrade_brand_aliases_settings() {
+        $schema = (int) get_option('apcai_settings_schema', 0);
+        if ($schema >= 7) {
+            return;
+        }
+        $settings = get_option('apcai_settings', []);
+        if (is_array($settings) && !array_key_exists('brand_aliases', $settings)) {
+            $settings['brand_aliases'] = '';
+            update_option('apcai_settings', $settings);
+        }
+        update_option('apcai_settings_schema', 7);
+    }
+
     public static function install() {
         global $wpdb;
         $charset_collate = $wpdb->get_charset_collate();
@@ -335,6 +349,7 @@ class APCAI_DB {
                 'brand_voice'         => 'Otoritatif, Solutif, Informatif, Profesional',
                 'audience'            => 'Pebisnis, Developer, Praktisi IT, Pemilik Website',
                 'site_name'           => get_bloginfo('name'),
+                'brand_aliases'       => '',
                 'schedule_enabled'    => 0,
                 'posts_per_day'       => 2,
                 'schedule_type'       => 'random',

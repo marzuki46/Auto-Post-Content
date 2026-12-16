@@ -95,7 +95,8 @@ class APCAI_Agent_Engine {
         $site_name = $context['site_name'] ?? get_bloginfo('name');
         $cat_name = $context['cat_name'] ?? 'General';
 
-        $system_prompt = "Anda adalah Chief Content Strategist & Planning Agent dari {$site_name}.
+        $alias_block = class_exists('APCAI_Brand') ? APCAI_Brand::prompt_block($site_name, strlen($topic) + 17) : '';
+        $system_prompt = "{$alias_block}Anda adalah Chief Content Strategist & Planning Agent dari {$site_name}.
 Tugas Anda mengeksekusi TAHAP 1 SEQUENTIAL THINKING: Merancang blueprint & arsitektur outline artikel komprehensif sebelum penulisan penuh.
 
 Aturan Penting:
