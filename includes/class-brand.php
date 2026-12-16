@@ -8,7 +8,8 @@ defined('ABSPATH') || exit;
  * (boleh dipisah koma atau pipe "|"). Nama resmi tetap di-setting site_name.
  *
  * Tujuan: penyebutan brand di konten bervariasi secara alami (1-3 alias per
- * artikel), menghindari pengulangan nama yang sama berlebihan.
+ * artikel), menghindari pengulangan nama yang sama berlebihan. Daftar alias
+ * sendiri tidak dibatasi jumlahnya (v1.6.8).
  */
 class APCAI_Brand {
 
@@ -30,11 +31,10 @@ class APCAI_Brand {
         foreach ((array) $parts as $part) {
             $alias = trim((string) $part);
             $alias = preg_replace('/\s+/u', ' ', $alias);
+            // v1.6.8: daftar alias TIDAK dibatasi jumlahnya.
+            // Batas hanya berlaku pada pemakaian per artikel (MAX_PER_CONTENT).
             if ($alias !== '' && !in_array($alias, $out, true)) {
                 $out[] = $alias;
-                if (count($out) >= 12) {
-                    break;
-                }
             }
         }
         return $out;

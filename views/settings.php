@@ -275,7 +275,7 @@ if (!in_array($ai_provider, ['gemini', 'ninerouter', 'hybrid'], true)) {
                 <label style="font-weight:700;color:#1e40af;">🔁 Alias Nama Brand (Variasi Penyebutan Otomatis)</label>
                 <input type="text" name="brand_aliases" class="apcai-input" value="<?php echo esc_attr($settings['brand_aliases'] ?? ''); ?>" placeholder="Contoh: Tokopedia, Tokped, Toko Ijo, Marketplace Hijau">
                 <div class="apcai-help" style="margin-top:6px;line-height:1.6;">
-                    Pisahkan dengan <strong>koma</strong> atau <strong>pipe (|)</strong>. Kosongkan jika hanya ingin memakai nama resmi. AI akan menyebut <strong>1-3 alias secara acak dan alami</strong> per artikel (tidak semua sekaligus), dan boleh memakai alias sebagai anchor link homepage. Format lama <code>{A|B|C}</code> juga tetap diterima.
+                    Pisahkan dengan <strong>koma</strong> atau <strong>pipe (|)</strong>. <strong>Jumlah alias tidak dibatasi</strong> — isi semua variasi yang Anda pakai (contoh: Honda Solo, Cahaya Sakti Motor, Dealer Honda Solo, Dealer Motor Honda Solo, Cahaya Sakti Solo). Kosongkan jika hanya ingin memakai nama resmi. AI akan menyebut <strong>1-3 alias secara acak dan alami</strong> per artikel (tidak semua sekaligus), dan boleh memakai alias sebagai anchor link homepage. Format lama <code>{A|B|C}</code> juga tetap diterima.
                 </div>
             </div>
 
