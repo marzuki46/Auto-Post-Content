@@ -187,6 +187,32 @@ class APCAI_DB {
         update_option('apcai_settings_schema', 4);
     }
 
+    /**
+     * Migrasi v1.6.5 (schema 5):
+     * - Quality gate 300 kata dimatikan default (0). Respons 200 apa pun diterima.
+     *   Jika user tidak pernah mengubah ai_min_words secara manual, nilai 300 dari
+     *   v1.6.4 diturunkan ke 0. Penanda ai_min_words_custom menjaga pilihan manual.
+     */
+    public static function maybe_upgrade_adaptive_model_settings() {
+        $schema = (int) get_option('apcai_settings_schema', 0);
+        if ($schema >= 5) {
+            return;
+        }
+
+        $settings = get_option('apcai_settings', []);
+        if (is_array($settings)) {
+            if (empty($settings['ai_min_words_custom']) && (int) ($settings['ai_min_words'] ?? 0) === 300) {
+                $settings['ai_min_words'] = 0;
+            }
+            if (!array_key_exists('ai_model_scores', $settings)) {
+                $settings['ai_model_scores'] = [];
+            }
+            update_option('apcai_settings', $settings);
+        }
+
+        update_option('apcai_settings_schema', 5);
+    }
+
     public static function install() {
         global $wpdb;
         $charset_collate = $wpdb->get_charset_collate();
@@ -286,7 +312,7 @@ class APCAI_DB {
                 'model_writer_fallback'  => '',
                 'model_planner_fallback' => '',
                 'ai_request_timeout'  => 60,
-                'ai_min_words'        => 300,
+                'ai_min_words'        => 0,
                 'enable_auto_tags'    => '0',
                 'lang_mode'           => 'dual',
                 'default_lang'        => 'id',

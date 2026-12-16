@@ -272,6 +272,8 @@ class APCAI_Admin {
         check_ajax_referer('apcai_admin_nonce', 'nonce');
         if (!current_user_can('manage_options')) wp_send_json_error('Unauthorized');
 
+        // Uji Koneksi = sinyal kredensial/model baru diperbarui; reset skor adaptif.
+        APCAI_AI_Client::clear_model_scores();
         $res = APCAI_AI_Client::test_connection();
         if (is_wp_error($res)) {
             wp_send_json_error($res->get_error_message());
@@ -318,7 +320,8 @@ class APCAI_Admin {
             $current['ai_request_timeout'] = max(15, min(180, absint($input['ai_request_timeout'])));
         }
         if (isset($input['ai_min_words'])) {
-            $current['ai_min_words'] = max(1, min(2000, absint($input['ai_min_words'])));
+            $current['ai_min_words'] = max(0, min(2000, absint($input['ai_min_words'])));
+            $current['ai_min_words_custom'] = 1; // jangan ditimpa migrasi berikutnya
         }
 
         // v1.6.4: daftar model fallback — bersihkan spasi & batasi 5 model.
@@ -333,6 +336,7 @@ class APCAI_Admin {
         // dengan menghapus penanda error permanen provider.
         if (class_exists('APCAI_AI_Client')) {
             APCAI_AI_Client::clear_permanent_error();
+            APCAI_AI_Client::clear_model_scores();
         }
 
         // HANYA update boolean keys jika kuncinya dikirim oleh form yang bersangkutan

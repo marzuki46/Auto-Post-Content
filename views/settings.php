@@ -159,8 +159,9 @@ if (!in_array($ai_provider, ['gemini', 'ninerouter', 'hybrid'], true)) {
                 </div>
                 <div class="apcai-form-group" style="margin:0;">
                     <label>Ambang Minimum Kata Hasil AI</label>
-                    <input type="number" name="ai_min_words" class="apcai-input" min="1" max="2000" value="<?php echo esc_attr((int) ($settings['ai_min_words'] ?? 300)); ?>">
-                    <div class="apcai-help">Default 300. Hasil di bawah ambang dianggap gagal dan memicu pindah model/provider.</div>
+                    <input type="number" name="ai_min_words" class="apcai-input" min="0" max="2000" value="<?php echo esc_attr((int) ($settings['ai_min_words'] ?? 0)); ?>">
+                    <input type="hidden" name="ai_min_words_custom" value="1">
+                    <div class="apcai-help">Default 0 = MATI (semua respons sukses langsung dipakai). Isi mis. 300 jika ingin hasil pendek memicu pindah model.</div>
                 </div>
                 <div class="apcai-form-group" style="margin:0;">
                     <label>Status Failover Saat Ini</label>

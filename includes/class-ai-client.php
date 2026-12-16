@@ -6,11 +6,61 @@ class APCAI_AI_Client {
     const HYBRID_FAILOVER_TTL = 900; // Detik (15 menit) cooldown provider yang gagal sebelum dicoba lebih dulu lagi
     const DEFAULT_TIMEOUT = 60;      // Detik. 180 detik terlalu lama untuk cron (2 provider = 6 menit).
     const PERMANENT_OPTION = 'apcai_ai_permanent_error'; // option array: provider => detail error permanen
-    const MIN_CONTENT_WORDS = 300; // v1.6.4: hasil < 300 kata dianggap gagal (konten pendek/kosong)
+    const MIN_CONTENT_WORDS = 300; // referensi; aktif hanya jika ai_min_words > 0
+    const SCORE_OPTION = 'apcai_ai_model_scores'; // option: provider|role|model => ['score'=>int,'down_at'=>int]
+    const SCORE_TTL    = 900; // 15 menit cooldown model gagal sebelum naik lagi
 
-    /** Ambang kata bisa di-override via setting ai_min_words (default 300). */
+    /**
+     * Ambang kata. v1.6.5: 0 (default) = MATI, respons 200 apa pun diterima.
+     */
     private static function min_content_words($settings) {
-        return max(1, (int) ($settings['ai_min_words'] ?? self::MIN_CONTENT_WORDS));
+        return max(0, (int) ($settings['ai_min_words'] ?? 0));
+    }
+
+    /** Baca peta skor model. */
+    public static function get_model_scores(): array {
+        $all = get_option(self::SCORE_OPTION, []);
+        return is_array($all) ? $all : [];
+    }
+
+    private static function score_key($provider, $role, $model): string {
+        return $provider . '|' . $role . '|' . $model;
+    }
+
+    /** Urutkan kandidat: sehat + skor tertinggi dulu; yang sedang cooldown ke belakang. */
+    private static function order_candidates_by_score(array $candidates, $provider, $role, $now): array {
+        $all = self::get_model_scores();
+        usort($candidates, function ($a, $b) use ($all, $provider, $role, $now) {
+            $ka = $all[self::score_key($provider, $role, $a)] ?? [];
+            $kb = $all[self::score_key($provider, $role, $b)] ?? [];
+            $down_a = !empty($ka['down_at']) && ($now - (int) $ka['down_at']) < self::SCORE_TTL ? 1 : 0;
+            $down_b = !empty($kb['down_at']) && ($now - (int) $kb['down_at']) < self::SCORE_TTL ? 1 : 0;
+            $score_a = (int) ($ka['score'] ?? 0);
+            $score_b = (int) ($kb['score'] ?? 0);
+            // Sehat dulu, lalu skor tertinggi, lalu urutan asli (stable-ish).
+            return [$down_a, -$score_a] <=> [$down_b, -$score_b];
+        });
+        return $candidates;
+    }
+
+    private static function record_model_result($provider, $role, $model, bool $success): void {
+        $all = self::get_model_scores();
+        $key = self::score_key($provider, $role, $model);
+        $cur = $all[$key] ?? ['score' => 0, 'down_at' => 0];
+        if ($success) {
+            $cur['score'] = min(100, (int) $cur['score'] + 1);
+            $cur['down_at'] = 0;
+        } else {
+            $cur['score'] = max(-20, (int) $cur['score'] - 2);
+            $cur['down_at'] = time();
+        }
+        $all[$key] = $cur;
+        update_option(self::SCORE_OPTION, $all, false);
+    }
+
+    /** Reset skor & cooldown (dipakai tombol Uji Koneksi / setelah user simpan setting). */
+    public static function clear_model_scores(): void {
+        delete_option(self::SCORE_OPTION);
     }
 
     /**
@@ -297,54 +347,69 @@ class APCAI_AI_Client {
                     continue;
                 }
 
-                // v1.6.4: model utama dulu, lalu fallback berurutan.
-                $candidates = array_merge(
-                    ['__primary__'],
-                    self::get_model_fallbacks($pid, $settings, $role)
+                // v1.6.5: kandidat diurutkan oleh skor adaptif (model terbaik lebih dulu).
+                $candidates = self::order_candidates_by_score(
+                    array_merge(['__primary__'], self::get_model_fallbacks($pid, $settings, $role)),
+                    $pid,
+                    $role,
+                    time()
                 );
-                $provider_failed_permanent = false;
+                $total_models    = count($candidates);
+                $permanent_count = 0;
+                $any_success     = false;
 
                 foreach ($candidates as $candidate) {
                     $override = ($candidate === '__primary__') ? '' : $candidate;
                     $config = self::resolve_provider_config($pid, $settings, $role, $override);
                     if (is_wp_error($config)) {
                         $errors[] = $config->get_error_message();
+                        $permanent_count++; // konfigurasi tidak valid = permanen untuk model ini
                         continue;
                     }
 
+                    $model_name = $config['model'];
                     $result = self::provider_request($config, $messages, $temperature);
                     if (is_wp_error($result)) {
                         $kind = $result->apcai_kind ?? self::classify_error(0, $result->get_error_message());
-                        $errors[] = $config['label'] . ' [' . $config['model'] . ']: ' . $result->get_error_message();
+                        $errors[] = $config['label'] . ' [' . $model_name . ']: ' . $result->get_error_message();
                         if ($kind === 'permanent') {
-                            $provider_failed_permanent = true;
+                            $permanent_count++;
                         }
-                        // Coba model fallback berikutnya dalam provider yang sama.
+                        self::record_model_result($pid, $role, $model_name, false);
                         continue;
                     }
 
-                    // v1.6.4: tolak hasil pendek/kosong → pindah ke model fallback berikutnya.
-                    $words = self::count_words($result);
+                    // v1.6.5: respons 200 diterima apa pun panjangnya. Quality gate
+                    // HANYA aktif jika user men-set ai_min_words > 0.
                     $min_words = self::min_content_words($settings);
-                    if ($words < $min_words) {
-                        $errors[] = $config['label'] . ' [' . $config['model'] . ']: hasil hanya ' . $words . ' kata (< ' . $min_words . ')';
-                        continue;
+                    if ($min_words > 0) {
+                        $words = self::count_words($result);
+                        if ($words < $min_words) {
+                            $errors[] = $config['label'] . ' [' . $model_name . ']: hasil hanya ' . $words . ' kata (< ' . $min_words . ')';
+                            self::record_model_result($pid, $role, $model_name, false);
+                            continue;
+                        }
                     }
 
+                    // Sukses: naikkan skor model, pulihkan provider.
+                    self::record_model_result($pid, $role, $model_name, true);
+                    $any_success = true;
                     delete_transient('apcai_ai_down_' . $pid);
                     self::clear_permanent_error($pid);
                     return $result;
                 }
 
-                // Semua model pada provider ini gagal/hasil pendek.
-                if ($provider_failed_permanent) {
+                // Tandai provider permanen HANYA jika semua model gagal permanen.
+                // Kalau ada yang sukses tapi kena quality gate, cukup cooldown, bukan permanen.
+                if ($permanent_count >= $total_models && !$any_success) {
                     self::mark_permanent_error($pid, implode(' | ', $errors));
                 } else {
                     set_transient('apcai_ai_down_' . $pid, implode(' | ', $errors), self::HYBRID_FAILOVER_TTL);
                 }
             }
 
-            return new WP_Error('all_ai_providers_failed', 'Semua provider AI gagal atau menghasilkan konten < ' . self::min_content_words($settings) . ' kata. ' . implode(' | ', $errors));
+            $suffix = self::min_content_words($settings) > 0 ? ' atau konten < ' . self::min_content_words($settings) . ' kata' : '';
+            return new WP_Error('all_ai_providers_failed', 'Semua provider AI gagal' . $suffix . '. ' . implode(' | ', $errors));
         }
 
         $pid    = ($ai_provider === 'gemini') ? 'gemini' : 'ninerouter';
