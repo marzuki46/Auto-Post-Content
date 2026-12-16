@@ -10,6 +10,9 @@ class APCAI_Tag_Manager {
      */
     private static $internal_term_update = false;
 
+    /** v1.6.3: mencegah konten tag tampil dua kali (filter deskripsi + loop_end). */
+    private static $content_already_rendered = false;
+
     const TAG_FAIL_META   = '_apcai_tag_gen_error';     // term meta: jumlah kegagalan beruntun + waktu
     const TAG_FAIL_LIMIT  = 3;                          // setelah 3 gagal, tag dilewati
     const TAG_FAIL_TTL    = 86400;                      // 24 jam sebelum dicoba lagi
@@ -619,20 +622,34 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
     }
 
     /**
+     * Klaim render konten tag untuk satu request. Pemanggil pertama yang menang;
+     * sisanya harus_RETURN description asli agar tidak dobel konten (v1.6.3).
+     */
+    private static function claim_content_render(): bool {
+        if (self::$content_already_rendered) {
+            return false;
+        }
+        self::$content_already_rendered = true;
+        return true;
+    }
+
+    /**
      * Filter the_archive_description agar tema yang merender deskripsi tag native menampilkan konten copywriting lengkap
      */
     public static function filter_the_archive_description($description) {
-        if (!is_tag() || is_admin()) {
+        if (!is_tag() || is_admin() || !self::claim_content_render()) {
             return $description;
         }
         $term_id = get_queried_object_id();
         if (!$term_id) {
+            self::$content_already_rendered = false; // beri kesempatan filter lain mencoba
             return $description;
         }
         $content = self::get_effective_tag_content($term_id);
         if (!empty($content)) {
             return self::enforce_single_h1($content);
         }
+        self::$content_already_rendered = false;
         return $description;
     }
 
@@ -640,19 +657,21 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
      * Filter tag_description agar tema atau plugin SEO yang memanggil tag_description() mendapatkan konten lengkap
      */
     public static function filter_tag_archive_description($description, $term_id = 0) {
-        if (is_admin()) {
+        if (is_admin() || !self::claim_content_render()) {
             return $description;
         }
         if (!$term_id) {
             $term_id = get_queried_object_id();
         }
         if (!$term_id) {
+            self::$content_already_rendered = false;
             return $description;
         }
         $content = self::get_effective_tag_content((int)$term_id);
         if (!empty($content)) {
             return self::enforce_single_h1($content);
         }
+        self::$content_already_rendered = false;
         return $description;
     }
 
@@ -669,25 +688,27 @@ Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragr
             return;
         }
 
-        static $rendered = false;
-        if ($rendered) {
+        if (!self::claim_content_render()) {
+            // Konten sudah ditampilkan lewat filter deskripsi arsip — jangan dobel.
             return;
         }
-        $rendered = true; // Tandai dipanggil terlepas dari hasil; cegah render ganda.
 
         $term_id = get_queried_object_id();
         if (!$term_id) {
+            self::$content_already_rendered = false;
             return;
         }
 
         // Cek target penyimpanan: jika diset 'default' saja, jangan render di bawah postingan agar tidak ganda
         $storage = get_term_meta($term_id, '_apcai_tag_storage_target', true) ?: 'both';
         if ($storage === 'default') {
+            self::$content_already_rendered = false;
             return;
         }
 
         $content = self::get_effective_tag_content($term_id);
         if (empty($content)) {
+            self::$content_already_rendered = false;
             return;
         }
 

@@ -12,11 +12,17 @@ class APCAI_Updater {
         $this->file = $file;
         $this->plugin_slug = plugin_basename($file);
         $this->version = APCAI_VERSION;
+        // v1.6.3: validasi format owner/repo agar tidak ada path traversal / URL injection.
+        if (!self::is_valid_repo($repo)) {
+            $repo = 'marzuki46/Auto-Post-Content';
+        }
         $this->repo = $repo;
 
         add_filter('pre_set_site_transient_update_plugins', [$this, 'check_update']);
         add_filter('plugins_api', [$this, 'plugin_info'], 20, 3);
-        add_filter('upgrader_post_install', [$this, 'post_install'], 10, 3);
+        // v1.6.3: filter upgrader_post_install dihapus. WP Core sudah menangani
+        // pemindahan folder & aktivasi dengan benar; implementasi lama menghapus
+        // folder plugin dan mengaktifkan ulang tanpa konfirmasi (risiko menyimpan data).
     }
 
     public static function init(): void {
@@ -25,7 +31,37 @@ class APCAI_Updater {
         new self(APCAI_PLUGIN_FILE, $repo);
     }
 
+    /** owner/repo hanya boleh alphanumeric, dash, underscore, titik, dan satu slash. */
+    public static function is_valid_repo(string $repo): bool {
+        return (bool) preg_match('/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/', $repo);
+    }
+
+    /** Tag harus v?X.Y.Z (opsional suffix stabil) sebelum dipakai di URL/versi. */
+    public static function is_valid_tag(string $tag): bool {
+        return (bool) preg_match('/^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/', $tag);
+    }
+
+    /**
+     * v1.6.3: hanya izinkan HTTPS dan host yang dikenal. Mencegah package URL
+     * disuntik ke domain sembarangan lewat setting download_url_endpoint / API.
+     */
+    public static function is_safe_download_url(string $url): bool {
+        $parts = wp_parse_url($url);
+        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            return false;
+        }
+        if (strtolower($parts['scheme']) !== 'https') {
+            return false;
+        }
+        $host = strtolower($parts['host']);
+        $allowed = ['api.github.com', 'github.com', 'codeload.github.com', 'objects.githubusercontent.com', 'trimarzuki.my.id'];
+        return in_array($host, $allowed, true);
+    }
+
     private function get_github_release(): ?array {
+        if (!self::is_valid_repo($this->repo)) {
+            return null;
+        }
         $settings = get_option('apcai_settings', []);
         $token = !empty($settings['github_token']) ? trim($settings['github_token']) : '';
 
@@ -84,6 +120,9 @@ class APCAI_Updater {
             return $transient;
         }
 
+        if (!self::is_valid_tag((string) $release['tag_name'])) {
+            return $transient;
+        }
         $new_version = ltrim($release['tag_name'], 'vV');
 
         if (version_compare($this->version, $new_version, '<')) {
@@ -94,10 +133,13 @@ class APCAI_Updater {
             $obj->plugin = $this->plugin_slug;
             $obj->new_version = $new_version;
             $obj->url = 'https://trimarzuki.my.id/';
-            $obj->package = $package_url;
+            $obj->package = self::is_safe_download_url($package_url) ? $package_url : '';
             $obj->tested = '6.7';
             $obj->requires_php = '8.3';
 
+            if (empty($obj->package)) {
+                return $transient; // Jangan tawarkan update dari URL tidak aman.
+            }
             $transient->response[$this->plugin_slug] = $obj;
         }
 
@@ -113,19 +155,22 @@ class APCAI_Updater {
             ? trim($settings['download_url_endpoint'])
             : 'https://trimarzuki.my.id/dl/plugin-auto-post-content';
 
-        if (!empty($custom_endpoint)) {
+        if (!empty($custom_endpoint) && self::is_safe_download_url($custom_endpoint)) {
             return $custom_endpoint;
         }
 
         if ($release) {
             if (!empty($release['assets']) && is_array($release['assets'])) {
                 foreach ($release['assets'] as $asset) {
-                    if (isset($asset['name']) && str_ends_with(strtolower($asset['name']), '.zip')) {
-                        return $asset['browser_download_url'];
+                    if (isset($asset['name'], $asset['browser_download_url']) && str_ends_with(strtolower($asset['name']), '.zip')) {
+                        if (self::is_safe_download_url($asset['browser_download_url'])) {
+                            return $asset['browser_download_url'];
+                        }
                     }
                 }
             }
-            return $release['zipball_url'] ?? '';
+            $zip = $release['zipball_url'] ?? '';
+            return self::is_safe_download_url($zip) ? $zip : '';
         }
 
         return 'https://trimarzuki.my.id/dl/plugin-auto-post-content';
@@ -146,8 +191,14 @@ class APCAI_Updater {
             return $result;
         }
 
-        $new_version = ltrim($release['tag_name'] ?? '1.0.0', 'vV');
+        if (!self::is_valid_tag((string) ($release['tag_name'] ?? ''))) {
+            return $result;
+        }
+        $new_version = ltrim($release['tag_name'], 'vV');
         $package_url = self::get_package_download_url($release);
+        if (!self::is_safe_download_url($package_url)) {
+            $package_url = 'https://trimarzuki.my.id/dl/plugin-auto-post-content';
+        }
 
         $info = new stdClass();
         $info->name = 'Auto Post Content AI & Topic Generator';
@@ -167,34 +218,14 @@ class APCAI_Updater {
         return $info;
     }
 
-    public function post_install($true, $hook_extra, $result) {
-        global $wp_filesystem;
-
-        // Pastikan hanya hook untuk plugin ini
-        if (empty($hook_extra['plugin']) || $hook_extra['plugin'] !== $this->plugin_slug) {
-            return $result;
-        }
-
-        $plugin_folder = WP_PLUGIN_DIR . '/' . dirname($this->plugin_slug);
-
-        // Jika folder tujuan sudah ada dan bukan folder hasil extract saat ini, bersihkan dulu
-        if ($wp_filesystem->exists($plugin_folder) && $plugin_folder !== $result['destination']) {
-            $wp_filesystem->delete($plugin_folder, true);
-        }
-
-        // Pindahkan folder ekstrak ke folder plugin standar
-        $wp_filesystem->move($result['destination'], $plugin_folder, true);
-        $result['destination'] = $plugin_folder;
-
-        activate_plugin($this->plugin_slug);
-        return $result;
-    }
-
     public static function force_check_update(): array {
         delete_site_transient('update_plugins');
 
         $settings = get_option('apcai_settings', []);
         $repo = !empty($settings['github_repo']) ? trim($settings['github_repo']) : 'marzuki46/Auto-Post-Content';
+        if (!self::is_valid_repo($repo)) {
+            $repo = 'marzuki46/Auto-Post-Content';
+        }
         $updater = new self(APCAI_PLUGIN_FILE, $repo);
         $release = $updater->get_github_release();
 
@@ -207,6 +238,14 @@ class APCAI_Updater {
             ];
         }
 
+        if (!self::is_valid_tag((string) $release['tag_name'])) {
+            return [
+                'has_update'  => false,
+                'current'     => APCAI_VERSION,
+                'new_version' => APCAI_VERSION,
+                'message'     => 'Format tag rilis tidak valid: ' . esc_html($release['tag_name']),
+            ];
+        }
         $new_version = ltrim($release['tag_name'], 'vV');
         $slug = plugin_basename(APCAI_PLUGIN_FILE);
 
@@ -221,7 +260,16 @@ class APCAI_Updater {
             $obj->plugin = $slug;
             $obj->new_version = $new_version;
             $obj->url = 'https://trimarzuki.my.id/';
-            $obj->package = self::get_package_download_url($release);
+            $package_url = self::get_package_download_url($release);
+            if (!self::is_safe_download_url($package_url)) {
+                return [
+                    'has_update'  => false,
+                    'current'     => APCAI_VERSION,
+                    'new_version' => $new_version,
+                    'message'     => 'Update dibatalkan: URL paket tidak aman (harus HTTPS dari host terpercaya).',
+                ];
+            }
+            $obj->package = $package_url;
             $obj->tested = '6.7';
             $obj->requires_php = '8.3';
 
