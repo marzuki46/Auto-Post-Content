@@ -543,6 +543,52 @@ class APCAI_Tag_Manager {
                 $related_titles[] = get_the_title($p_id);
             }
         }
+
+        // v1.6.6: kumpulkan entity/semantic keyword dari artikel yang menempel tag
+        // supaya halaman hub memakai kosakata yang sama dengan cluster-nya.
+        $cluster_terms = [];
+        if (!empty($tag_posts)) {
+            global $wpdb;
+            $t_rel = APCAI_DB::table_posts_meta();
+            $ids   = implode(',', array_map('intval', $tag_posts));
+            $rows  = $wpdb->get_results("SELECT keywords FROM {$t_rel} WHERE post_id IN ({$ids})");
+            $seen  = [];
+            foreach ((array) $rows as $row) {
+                $decoded = json_decode((string) ($row->keywords ?? ''), true);
+                if (is_array($decoded)) {
+                    foreach ($decoded as $kw) {
+                        $kw = trim((string) $kw);
+                        if ($kw !== '' && !isset($seen[strtolower($kw)])) {
+                            $seen[strtolower($kw)] = true;
+                            $cluster_terms[] = $kw;
+                            if (count($cluster_terms) >= 12) break 2;
+                        }
+                    }
+                }
+            }
+            // Tambah entity/semantic dari meta post (v1.6.6+).
+            if (count($cluster_terms) < 12) {
+                foreach ($tag_posts as $p_id) {
+                    foreach (['_apcai_entity_keywords', '_apcai_semantic_keywords'] as $meta_key) {
+                        $decoded = json_decode((string) get_post_meta($p_id, $meta_key, true), true);
+                        if (is_array($decoded)) {
+                            foreach ($decoded as $kw) {
+                                $kw = trim((string) $kw);
+                                if ($kw !== '' && !isset($seen[strtolower($kw)])) {
+                                    $seen[strtolower($kw)] = true;
+                                    $cluster_terms[] = $kw;
+                                    if (count($cluster_terms) >= 12) break 3;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        $cluster_terms_note = !empty($cluster_terms)
+            ? "\nDAFTAR ENTITAS & SEMANTIC KEYWORD DARI ARTIKEL DALAM CLUSTER INI (WAJIB dipertimbangkan & disisipkan alami di konten tag):\n- " . implode("\n- ", array_slice($cluster_terms, 0, 12)) . "\n"
+            : "";
+
         $existing_posts_note = "";
         if (!empty($related_titles)) {
             $existing_posts_note = "\nDAFTAR ARTIKEL YANG SUDAH TERBIT DI BAWAH TAG INI:\n- " . implode("\n- ", $related_titles) . "\n(Catatan: Dilarang mengulang isi artikel di atas secara verbatim! Konten tag harus menjadi direktori agregator payung tingkat tinggi / Topic Cluster).\n";
@@ -585,6 +631,7 @@ ATURAN STRUKTUR & SEO HEADING PALING KETAT:
 Format Output WAJIB Markdown murni dengan struktur heading ## H2, ### H3, paragraf terpisah dua baris baru, bullet points, dan tabel tanpa bungkus code block ```.";
 
         $user_prompt = "TAG / TOPIK: \"{$tag_name}\"\nNICHE: {$niche}\nBRAND: {$site_name}\nBRAND VOICE: {$brand_voice}\n" .
+            $cluster_terms_note .
             $existing_posts_note .
             $knowledge_prompt .
             "\nTulis konten copywriting tag lengkap sekarang:";

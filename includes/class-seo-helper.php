@@ -225,6 +225,42 @@ class APCAI_SEO_Helper {
     }
 
     /**
+     * v1.6.6: Hitung berapa banyak entity/semantic keyword yang benar-benar muncul
+     * di dalam tubuh artikel (case-insensitive, boundary kata).
+     *
+     * @return array{used:int,total:int,ratio:float,missing:array}
+     */
+    public static function keyword_coverage(string $content, array $terms): array {
+        $text = strtolower(strip_tags($content));
+        $text = preg_replace('/\s+/u', ' ', $text);
+        $used = 0;
+        $missing = [];
+        $terms = array_values(array_unique(array_filter(array_map('trim', $terms), 'strlen')));
+
+        foreach ($terms as $term) {
+            $needle = strtolower(trim(preg_replace('/\s+/u', ' ', $term)));
+            if ($needle === '') {
+                continue;
+            }
+            $quoted = preg_quote($needle, '/');
+            // Boundary kata: tidak cocok jika hanya substring di tengah kata lain.
+            if (preg_match('/(?<![\\p{L}\\p{N}])' . $quoted . '(?![\\p{L}\\p{N}])/u', $text)) {
+                $used++;
+            } else {
+                $missing[] = $term;
+            }
+        }
+
+        $total = count($terms);
+        return [
+            'used'    => $used,
+            'total'   => $total,
+            'ratio'   => $total > 0 ? round($used / $total, 3) : 1.0,
+            'missing' => $missing,
+        ];
+    }
+
+    /**
      * Ekstrak Frasa Kunci Spesifik dari Judul Konten (Universal Multi-Niche: 2-4 Kata)
      * Standar Yoast SEO & Rank Math: Focus Keyphrase idealnya 2-4 kata padat subjek.
      */

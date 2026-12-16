@@ -213,6 +213,15 @@ class APCAI_DB {
         update_option('apcai_settings_schema', 5);
     }
 
+    /** v1.6.6: schema marker untuk fitur coverage entity/semantic. Tidak mengubah setting user. */
+    public static function maybe_upgrade_keyword_coverage_settings() {
+        $schema = (int) get_option('apcai_settings_schema', 0);
+        if ($schema >= 6) {
+            return;
+        }
+        update_option('apcai_settings_schema', 6);
+    }
+
     public static function install() {
         global $wpdb;
         $charset_collate = $wpdb->get_charset_collate();

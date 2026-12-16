@@ -683,6 +683,11 @@ ATURAN WAJIB BRANDING & PENULISAN ALAMI (ANTI-AI PATTERN):
     - Jika Bahasa: Bahasa Melayu: Gunakan tatabahasa Bahasa Melayu baku standard (Malaysia/Brunei/Singapura), nada sopan, profesional, kosa kata rasmi seperti 'kaedah' atau 'cara', 'maklumat', 'pelanggan', 'kelebihan', dan elakkan istilah slanga / pasar.
     - Jika Bahasa: Bahasa Indonesia: JANGAN gunakan kata 'Panduan' pada judul atau sub-judul (WAJIB gunakan kata 'Cara'). Gunakan Bahasa Indonesia yang mengalir, lugas, dan profesional.
 
+ATURAN ENTITAS & SEMANTIC KEYWORD (WAJIB):
+- Isi array \"entity_keywords\" dengan 5-8 entitas nyata yang relevan (nama produk, tipe, merek, tempat, layanan, angka/spesifikasi) dari topik & basis data perusahaan.
+- Isi array \"semantic_keywords\" dengan 4-6 istilah LSI / turunan makna yang biasanya menyertai topik ini di pencarian nyata.
+- Anda WAJIB menyisipkan ENTITAS & SEMANTIC KEYWORD tersebut secara alami ke dalam \"content_md\" (minimal 60% dari total kedua daftar harus benar-benar muncul di tubuh artikel, bukan hanya di field JSON). Jangan sekadar menumpuk di akhir artikel — sebarkan di paragraf, sub-heading, dan tabel yang relevan.
+
 ATURAN STRUKTUR JSON:
 Keluarkan HASIL AKHIR HANYA dalam format JSON valid tanpa teks pengantar atau markdown wrapper dengan struktur:
 {
@@ -691,6 +696,9 @@ Keluarkan HASIL AKHIR HANYA dalam format JSON valid tanpa teks pengantar atau ma
   \"seo_title\": \"Title tag Google (maks 60 karakter)\",
   \"seo_description\": \"Meta deskripsi persuasif (maks 155 karakter)\",
   \"excerpt\": \"Ringkasan artikel 2-3 kalimat tajam\",
+  \"primary_keyword\": \"Kata kunci utama (sama dengan focus_keyword)\",
+  \"entity_keywords\": [\"entitas 1\", \"entitas 2\", \"entitas 3\", \"entitas 4\", \"entitas 5\"],
+  \"semantic_keywords\": [\"LSI/semantic 1\", \"LSI/semantic 2\", \"LSI/semantic 3\", \"LSI/semantic 4\"],
   \"keywords\": [\"keyword 1\", \"keyword 2\", \"keyword 3\", \"keyword 4\", \"keyword 5\"],
   \"content_md\": \"Isi lengkap artikel dalam format Markdown murni (mulai langsung dari paragraf intro atau ## Sub-judul pertama, tanpa H1 # judul, menyerap data input pengguna & basis data terbaru, menyisipkan sentuhan branding {$site_name} secara natural, tanpa garis horizontal ---, mengalir alami dengan tabel/poin praktis, link internal resmi tanpa domain fiktif, dan tombol CTA)...\"
 }";
@@ -753,6 +761,70 @@ PANDUAN PENGEMBANGAN KONTEN:
             $parsed['content_md'] = preg_replace('/\[(.*?)\]\(https?:\/\/(?:www\.)?example\.com[^\)]*\)/i', '$1', $parsed['content_md']);
             // Enforce 100% Seluruh Aturan Internal Links Silo & Funneling
             $parsed['content_md'] = self::enforce_internal_links($parsed['content_md'], $linking, $funnel_stage);
+        }
+
+        // -----------------------------------------------------------------
+        // v1.6.6: VERIFIKASI COVERAGE ENTITAS & SEMANTIC KEYWORD
+        // Hasil 200 tetap dipakai apapun coverage-nya. Jika < 60%, minta
+        // regenerasi SATU kali dengan instruksi tambahan, lalu pakai hasil terbaik.
+        // -----------------------------------------------------------------
+        $entity_terms   = self::normalize_keyword_list($parsed['entity_keywords'] ?? []);
+        $semantic_terms = self::normalize_keyword_list($parsed['semantic_keywords'] ?? []);
+        $all_terms      = array_merge($entity_terms, $semantic_terms);
+
+        if (!empty($all_terms) && class_exists('APCAI_SEO_Helper')) {
+            $coverage = APCAI_SEO_Helper::keyword_coverage($parsed['content_md'], $all_terms);
+
+            if ($coverage['ratio'] < 0.6) {
+                $missing_text = implode(', ', array_slice($coverage['missing'], 0, 8));
+                $retry_prompt = $user_prompt . "\n\nPERBAIKAN WAJIB (PUTARAN KE-2):\n" .
+                    "Artikel sebelumnya belum menyisipkan cukup entitas/semantic keyword. " .
+                    "Sisipkan secara alami istilah-istilah ini ke dalam content_md (paragraf, sub-heading, tabel): {$missing_text}. " .
+                    "JANGAN menumpuk di akhir. Pertahankan struktur & panjang artikel.";
+
+                $retry_raw = APCAI_AI_Client::chat($system_prompt, $retry_prompt, $model, 0.7);
+                if (!is_wp_error($retry_raw)) {
+                    $retry_parsed = APCAI_AI_Client::extract_json($retry_raw);
+                    if (!is_wp_error($retry_parsed)) {
+                        $retry_md = self::extract_valid_article_markdown($retry_parsed);
+                        if (!is_wp_error($retry_md)) {
+                            $retry_terms = array_merge(
+                                self::normalize_keyword_list($retry_parsed['entity_keywords'] ?? []),
+                                self::normalize_keyword_list($retry_parsed['semantic_keywords'] ?? [])
+                            );
+                            $retry_terms = $retry_terms ?: $all_terms;
+                            $retry_cov = APCAI_SEO_Helper::keyword_coverage($retry_md, $retry_terms);
+                            // Pakai hasil retry hanya kalau coverage membaik.
+                            if ($retry_cov['ratio'] > $coverage['ratio']) {
+                                $parsed['content_md'] = $retry_md;
+                                $entity_terms = self::normalize_keyword_list($retry_parsed['entity_keywords'] ?? $entity_terms);
+                                $semantic_terms = self::normalize_keyword_list($retry_parsed['semantic_keywords'] ?? $semantic_terms);
+                                $coverage = $retry_cov;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Simpan hasil coverage untuk dipakai save_article() & dicatat di log.
+            $parsed['_apcai_keyword_coverage'] = $coverage;
+            $parsed['entity_keywords']   = $entity_terms;
+            $parsed['semantic_keywords'] = $semantic_terms;
+
+            if (class_exists('APCAI_DB')) {
+                APCAI_DB::log('ai_quality', $coverage['ratio'] >= 0.6 ? 'success' : 'skipped', sprintf(
+                    'Entity/semantic coverage artikel: %d/%d (%.0f%%). Topik: %s',
+                    $coverage['used'], $coverage['total'], $coverage['ratio'] * 100,
+                    sanitize_text_field($input_topic)
+                ), [
+                    'entity_used'   => count($entity_terms) ? APCAI_SEO_Helper::keyword_coverage($parsed['content_md'], $entity_terms)['used'] : 0,
+                    'entity_total'  => count($entity_terms),
+                    'semantic_used' => count($semantic_terms) ? APCAI_SEO_Helper::keyword_coverage($parsed['content_md'], $semantic_terms)['used'] : 0,
+                    'semantic_total'=> count($semantic_terms),
+                    'ratio'         => $coverage['ratio'],
+                    'retried'       => true,
+                ]);
+            }
         }
 
         return $parsed;
@@ -932,6 +1004,28 @@ Format Output WAJIB JSON murni:
             default:
                 return self::generate_indonesian_adaptation($source_title, $source_content, $source_excerpt, $source_keywords);
         }
+    }
+
+    /** v1.6.6: normalisasi daftar keyword dari AI (array atau string koma). */
+    public static function normalize_keyword_list($raw): array {
+        if (is_string($raw)) {
+            $raw = explode(',', $raw);
+        }
+        if (!is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        foreach ($raw as $item) {
+            if (is_array($item)) {
+                $item = $item['keyword'] ?? $item['term'] ?? '';
+            }
+            $item = trim((string) $item);
+            if ($item !== '' && !in_array($item, $out, true)) {
+                $out[] = $item;
+                if (count($out) >= 10) break;
+            }
+        }
+        return $out;
     }
 
     /**
@@ -1342,6 +1436,16 @@ Format Output WAJIB JSON murni:
                     $formatted_keywords[] = mb_convert_case($p, MB_CASE_TITLE, 'UTF-8');
                 }
             }
+        }
+
+        // v1.6.6: simpan entity & semantic keyword sebagai meta terpisah; kolom
+        // keywords tetap berisi array lama agar backward-compatible.
+        $entity_kw   = self::normalize_keyword_list($data['entity_keywords'] ?? []);
+        $semantic_kw = self::normalize_keyword_list($data['semantic_keywords'] ?? []);
+        update_post_meta($post_id, '_apcai_entity_keywords', wp_json_encode($entity_kw));
+        update_post_meta($post_id, '_apcai_semantic_keywords', wp_json_encode($semantic_kw));
+        if (!empty($data['_apcai_keyword_coverage'])) {
+            update_post_meta($post_id, '_apcai_keyword_coverage', $data['_apcai_keyword_coverage']);
         }
 
         $kw_json = !empty($formatted_keywords) ? wp_json_encode($formatted_keywords) : '';
